@@ -23,6 +23,15 @@ You can [watch a SFW demo video](https://vimeo.com/545323354) to see it in actio
 
 For further information see [Support & Resources](#support--resources) section.
 
+## Personal fork additions (`pan115-transcode` branch)
+
+> [!note]
+> This branch is a personal fork of Stash with native 115 (115.com) cloud-drive support. The additions below are not part of upstream Stash.
+
+- **115 transcoded playback**: files under the `/115` mount additionally get HLS streams served by Stash itself (`115 1080p` is the default, plus `115 4K` / `115 720p` when the 115 server offers them), via a direct Go client for the 115 app APIs — lookup by file name + size, the RSA/XOR-encrypted `video/play` payload cipher, master→media playlist following, and segment proxying. There is no runtime dependency on an external MCP gateway for playback.
+- **One-time QR account enrollment**: when no 115 account is bound to the instance, the login page offers QR-code binding (scan with the 115 app), which stores the account cookies for this instance/server. Browser username/password login remains the normal path and is unchanged.
+- Deployment (Docker image assembly, the native rclone mount at `/115`, and the embedded MCP server) lives in a separate private project repository; this fork contains only the Go application changes.
+
 ## Installing Stash
 
 > [!tip]
