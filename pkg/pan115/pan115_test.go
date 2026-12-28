@@ -25,7 +25,7 @@ type fakeProapi struct {
 
 func (g *fakeProapi) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/android/files/search", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/android/2.0/ufile/search", func(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(r.Header.Get("Cookie"), "UID=12345_testuid") || r.Header.Get("User-Agent") != VideoUA {
 			w.WriteHeader(http.StatusForbidden)
 			return

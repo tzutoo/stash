@@ -3,7 +3,7 @@
 // a configured account cookie string:
 //
 //   - file search (pickcode lookup by basename+size):
-//     GET /android/files/search
+//     GET /android/2.0/ufile/search
 //   - transcoded variant URLs:
 //     POST /android/2.0/video/play (returns per-definition m3u8 URLs)
 //
@@ -391,7 +391,7 @@ func apiStateError(resp map[string]any) (msg string, failed bool) {
 	return "", false
 }
 
-// searchEntries calls GET /android/files/search and returns its data payload.
+// searchEntries calls GET /android/2.0/ufile/search and returns its data payload.
 func (c *Client) searchEntries(keyword string) (any, error) {
 	params := url.Values{}
 	params.Set("aid", "1")
@@ -400,7 +400,7 @@ func (c *Client) searchEntries(keyword string) (any, error) {
 	params.Set("offset", "0")
 	params.Set("show_dir", "1")
 	params.Set("search_value", keyword)
-	resp, err := c.apiCall(http.MethodGet, "/android/files/search", params)
+	resp, err := c.apiCall(http.MethodGet, "/android/2.0/ufile/search", params)
 	if err != nil {
 		return nil, err
 	}
