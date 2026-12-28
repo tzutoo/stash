@@ -410,24 +410,54 @@ func (c *Client) searchEntries(keyword string) (any, error) {
 	return resp["data"], nil
 }
 
-// fetchVideoURLs calls POST /android/2.0/video/play and returns
-// definition -> transcoded m3u8 URL. A still-transcoding file returns an
-// empty map (fail-open: no 115 endpoints).
+// fetchVideoURLs calls POST /android/2.0/video/play with an RSA/XOR-encrypted
+// payload (see cipher.go) and returns definition -> transcoded m3u8 URL from
+// the encrypted response. A still-transcoding file returns an empty map
+// (fail-open: no 115 endpoints).
 func (c *Client) fetchVideoURLs(pickcode string) (map[int]string, error) {
+	c.apiMu.Lock()
+	uid := c.userID
+	c.apiMu.Unlock()
+	uidJSON := strconv.Quote(uid)
+	if n, err := strconv.ParseInt(uid, 10, 64); err == nil {
+		uidJSON = strconv.FormatInt(n, 10)
+	}
+	payload := fmt.Sprintf(`{"pickcode":%s,"user_id":%s,"local":0}`, strconv.Quote(pickcode), uidJSON)
+	enc, err := rsaEncryptPayload([]byte(payload))
+	if err != nil {
+		return nil, err
+	}
 	params := url.Values{}
-	params.Set("pickcode", pickcode)
-	params.Set("user_id", c.userID)
+	params.Set("data", enc)
 	resp, err := c.apiCall(http.MethodPost, "/android/2.0/video/play", params)
 	if err != nil {
 		return nil, err
 	}
-	if msg, failed := apiStateError(resp); failed {
-		if strings.Contains(msg, "转码中") {
+	state, _ := resp["state"].(bool)
+	errno, _ := resp["errno"].(float64)
+	msg, _ := resp["error"].(string)
+	if !state && strings.Contains(msg, "转码中") {
+		return map[int]string{}, nil
+	}
+	if state || int(errno) == 409 {
+		dataStr, _ := resp["data"].(string)
+		if dataStr == "" {
 			return map[int]string{}, nil
 		}
-		return nil, fmt.Errorf("pan115: video/play failed: %s", msg)
+		plain, err := rsaDecryptPayload(dataStr)
+		if err != nil {
+			if !state {
+				return map[int]string{}, nil
+			}
+			return nil, err
+		}
+		var dataObj map[string]any
+		if err := json.Unmarshal(plain, &dataObj); err != nil {
+			return nil, fmt.Errorf("pan115: invalid video/play payload: %w", err)
+		}
+		return parseVideoURLs(dataObj), nil
 	}
-	return parseVideoURLs(resp), nil
+	return nil, fmt.Errorf("pan115: video/play failed: %s", msg)
 }
 
 // throttleLocked enforces the 1/sec 115 API budget and the circuit breaker.
@@ -523,11 +553,10 @@ func entryInt64(m map[string]any, keys ...string) int64 {
 	return 0
 }
 
-// parseVideoURLs extracts definition->URL from a video/play response:
-// {data:{video_url:[{definition,url}, ...]}}.
-func parseVideoURLs(resp map[string]any) map[int]string {
+// parseVideoURLs extracts definition->URL from a decrypted video/play data
+// object: {video_url:[{definition,url}, ...]}.
+func parseVideoURLs(data map[string]any) map[int]string {
 	urls := map[int]string{}
-	data, _ := resp["data"].(map[string]any)
 	if data == nil {
 		return urls
 	}

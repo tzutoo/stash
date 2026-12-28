@@ -2,11 +2,17 @@ package pan115
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -41,7 +47,21 @@ func (g *fakeProapi) handler() http.Handler {
 		})
 	})
 	mux.HandleFunc("/android/2.0/video/play", func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil || r.Form.Get("pickcode") != "pick123" || r.Form.Get("user_id") != "12345" {
+		if err := r.ParseForm(); err != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		plain, err := fakeDecryptRequest(r.Form.Get("data"))
+		if err != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(plain, &payload); err != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if payload["pickcode"] != "pick123" || fmt.Sprint(payload["user_id"]) != "12345" {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -51,21 +71,96 @@ func (g *fakeProapi) handler() http.Handler {
 			_ = json.NewEncoder(w).Encode(map[string]any{"state": false, "error": "转码中，请稍后再试"})
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"state": true,
-			"data": map[string]any{"video_url": []any{
-				map[string]any{"definition": 4, "url": g.variantBase + "/1080.m3u8"},
-				map[string]any{"definition": 5, "url": g.variantBase + "/4k.m3u8"},
-			}},
-		})
+		dataJSON, _ := json.Marshal(map[string]any{"video_url": []any{
+			map[string]any{"definition": 4, "url": g.variantBase + "/1080.m3u8"},
+			map[string]any{"definition": 5, "url": g.variantBase + "/4k.m3u8"},
+		}})
+		enc, err := fakeEncryptResponse(dataJSON)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "data": enc})
 	})
 	return mux
 }
 
 func newTestClient(apiURL string) *Client {
+	installTestRSAKeys()
 	c := New(testCookies)
 	c.apiBase = apiURL
 	return c
+}
+
+// The 115 cipher is asymmetric: the client pubkey-encrypts requests (server
+// decrypts with its private key) and pubkey-decrypts responses (server
+// private-encrypts). Tests swap in a generated keypair and simulate the
+// server side of both directions.
+var (
+	testRSAOnce sync.Once
+	testRSAPriv *rsa.PrivateKey
+)
+
+func installTestRSAKeys() {
+	testRSAOnce.Do(func() {
+		k, err := rsa.GenerateKey(rand.Reader, 1024)
+		if err != nil {
+			panic(err)
+		}
+		testRSAPriv = k
+		rsaModulus = k.PublicKey.N
+		rsaExponent = int64(k.PublicKey.E)
+	})
+}
+
+func fakeDecryptRequest(enc string) ([]byte, error) {
+	raw, err := base64.StdEncoding.DecodeString(enc)
+	if err != nil {
+		return nil, err
+	}
+	var inner []byte
+	for start := 0; start < len(raw); {
+		end := min(start+128, len(raw))
+		dec, err := rsa.DecryptPKCS1v15(rand.Reader, testRSAPriv, raw[start:end])
+		if err != nil {
+			return nil, err
+		}
+		inner = append(inner, dec...)
+		start = end
+	}
+	if len(inner) < 16 {
+		return nil, fmt.Errorf("short inner")
+	}
+	// Requests use the static G_key_l inner layer (per p115cipher.rsa_encrypt).
+	tmp := cipherXOR(inner[16:], cipherGKeyL)
+	reverseBytes(tmp)
+	return cipherXOR(tmp, cipherRSAKey), nil
+}
+
+func fakeEncryptResponse(dataJSON []byte) (string, error) {
+	tmp := cipherXOR(dataJSON, cipherRSAKey)
+	reverseBytes(tmp)
+	// Responses use a per-message generated inner key (per p115cipher.rsa_decrypt).
+	inner := append(append([]byte{}, cipherRandKey...), cipherXOR(tmp, rsaGenKey(cipherRandKey, 12))...)
+	var out []byte
+	for start := 0; start < len(inner); {
+		end := min(start+117, len(inner))
+		chunk := inner[start:end]
+		em := make([]byte, 128)
+		em[1] = 1
+		for i := 2; i < 127-len(chunk); i++ {
+			em[i] = 0xff
+		}
+		copy(em[128-len(chunk):], chunk)
+		m := new(big.Int).SetBytes(em)
+		c := new(big.Int).Exp(m, testRSAPriv.D, testRSAPriv.N)
+		b := c.Bytes()
+		padded := make([]byte, 128)
+		copy(padded[128-len(b):], b)
+		out = append(out, padded...)
+		start = end
+	}
+	return base64.StdEncoding.EncodeToString(out), nil
 }
 
 func TestQualitiesForFileCachesGatewayCalls(t *testing.T) {
