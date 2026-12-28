@@ -632,7 +632,8 @@ export const ScenePlayer: React.FC<IScenePlayerProps> = PatchComponent(
         return (
           src.pathname.endsWith("/stream") ||
           src.pathname.endsWith("/stream.mpd") ||
-          src.pathname.endsWith("/stream.m3u8")
+          src.pathname.endsWith("/stream.m3u8") ||
+          src.pathname.endsWith("/stream.115.m3u8")
         );
       }
 

@@ -3,11 +3,13 @@ package manager
 import (
 	"fmt"
 	"net/url"
+	"strconv"
 
 	"github.com/stashapp/stash/internal/manager/config"
 	"github.com/stashapp/stash/pkg/ffmpeg"
 	"github.com/stashapp/stash/pkg/fsutil"
 	"github.com/stashapp/stash/pkg/models"
+	"github.com/stashapp/stash/pkg/pan115"
 )
 
 type SceneStreamEndpoint struct {
@@ -215,6 +217,27 @@ func GetSceneStreamPaths(scene *models.Scene, directStreamURL *url.URL, maxStrea
 	endpoints = append(endpoints, webmStreams...)
 	endpoints = append(endpoints, hlsStreams...)
 	endpoints = append(endpoints, dashStreams...)
+
+	// 115 cloud-transcoded variants, resolved through the MCP gateway.
+	// Fail-open: any lookup error simply omits these endpoints.
+	if client := pan115.Default(); client.Enabled() {
+		if quals, _, err := client.QualitiesForFile(pf.Basename, pf.Size); err == nil {
+			for _, v := range quals.Variants {
+				u := *directStreamURL
+				u.Path += ".115.m3u8"
+				q := u.Query()
+				q.Set("definition", strconv.Itoa(v.Definition))
+				u.RawQuery = q.Encode()
+				mime := ffmpeg.MimeHLS
+				label := "115 " + pan115.DefinitionLabel(v.Definition)
+				endpoints = append(endpoints, &SceneStreamEndpoint{
+					URL:      u.String(),
+					MimeType: &mime,
+					Label:    &label,
+				})
+			}
+		}
+	}
 
 	return endpoints, nil
 }

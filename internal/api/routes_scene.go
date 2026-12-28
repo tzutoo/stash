@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/stashapp/stash/pkg/fsutil"
 	"github.com/stashapp/stash/pkg/logger"
 	"github.com/stashapp/stash/pkg/models"
+	"github.com/stashapp/stash/pkg/pan115"
 	"github.com/stashapp/stash/pkg/utils"
 )
 
@@ -68,6 +71,10 @@ func (rs sceneRoutes) Routes() chi.Router {
 		r.Get("/stream.mpd", rs.StreamDASH)
 		r.Get("/stream.mpd/{segment}_v.webm", rs.StreamDASHVideoSegment)
 		r.Get("/stream.mpd/{segment}_a.webm", rs.StreamDASHAudioSegment)
+
+		// 115 cloud-transcoded HLS (resolved via MCP gateway, segments proxied)
+		r.Get("/stream.115.m3u8", rs.Stream115HLS)
+		r.Get("/stream.115.m3u8/seg", rs.Stream115Segment)
 
 		r.Get("/screenshot", rs.Screenshot)
 		r.Get("/preview", rs.Preview)
@@ -241,6 +248,126 @@ func (rs sceneRoutes) streamSegment(w http.ResponseWriter, r *http.Request, stre
 	}
 
 	streamManager.ServeSegment(w, r, options)
+}
+
+func pick115Variant(variants []pan115.Variant, definition int) (pan115.Variant, bool) {
+	if definition > 0 {
+		for _, v := range variants {
+			if v.Definition == definition {
+				return v, true
+			}
+		}
+		return pan115.Variant{}, false
+	}
+	// Default: highest transcoded variant below original-size (100).
+	best := -1
+	for i, v := range variants {
+		if v.Definition != 100 && (best == -1 || v.Definition > variants[best].Definition) {
+			best = i
+		}
+	}
+	if best >= 0 {
+		return variants[best], true
+	}
+	if len(variants) > 0 {
+		return variants[0], true
+	}
+	return pan115.Variant{}, false
+}
+
+func (rs sceneRoutes) Stream115HLS(w http.ResponseWriter, r *http.Request) {
+	scene := r.Context().Value(sceneKey).(*models.Scene)
+	f := scene.Files.Primary()
+	if f == nil {
+		return
+	}
+	client := pan115.Default()
+	if !client.Enabled() {
+		http.Error(w, "115 gateway not configured", http.StatusNotFound)
+		return
+	}
+
+	quals, pickcode, err := client.QualitiesForFile(f.Basename, f.Size)
+	if err != nil || len(quals.Variants) == 0 {
+		http.Error(w, "115 cloud transcode unavailable", http.StatusServiceUnavailable)
+		return
+	}
+
+	definition, _ := strconv.Atoi(r.URL.Query().Get("definition"))
+	variant, ok := pick115Variant(quals.Variants, definition)
+	if !ok {
+		http.Error(w, "115 definition unavailable", http.StatusNotFound)
+		return
+	}
+
+	body, err := client.FetchVariantPlaylist(r.Context(), variant.URL, quals.UserAgent)
+	if err != nil {
+		logger.Warnf("[pan115] variant playlist fetch failed for scene %d: %v", scene.ID, err)
+		http.Error(w, "115 variant playlist unavailable", http.StatusBadGateway)
+		return
+	}
+
+	carry := r.URL.Query()
+	carry.Del("definition")
+	segBase := "/scene/" + strconv.Itoa(scene.ID) + "/stream.115.m3u8/seg"
+	rewritten := pan115.RewritePlaylist(body, variant.URL, segBase, pickcode, carry)
+
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	_, _ = io.WriteString(w, rewritten)
+}
+
+var pan115SegmentHostSuffixes = []string{"115.com", ".115.com", ".115cdn.net", ".115cdn.com", ".115vod.com", ".115rc.com"}
+
+func pan115HostAllowed(host string) bool {
+	host = strings.ToLower(host)
+	for _, suffix := range pan115SegmentHostSuffixes {
+		if host == suffix || strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (rs sceneRoutes) Stream115Segment(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	raw := q.Get("u")
+	pc := q.Get("pc")
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !pan115HostAllowed(u.Hostname()) {
+		http.Error(w, "invalid segment URL", http.StatusBadRequest)
+		return
+	}
+
+	client := pan115.Default()
+	if !client.Enabled() {
+		http.Error(w, "115 gateway not configured", http.StatusNotFound)
+		return
+	}
+	ua, ok := client.UserAgentForPickcode(pc)
+	if !ok {
+		http.Error(w, "115 session unavailable", http.StatusBadGateway)
+		return
+	}
+
+	resp, err := client.FetchSegment(r.Context(), raw, ua)
+	if err != nil {
+		logger.Warnf("[pan115] segment fetch failed: %v", err)
+		http.Error(w, "115 segment unavailable", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusForbidden {
+		client.Invalidate(pc)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	if cl := resp.Header.Get("Content-Length"); cl != "" {
+		w.Header().Set("Content-Length", cl)
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }
 
 func (rs sceneRoutes) Screenshot(w http.ResponseWriter, r *http.Request) {
