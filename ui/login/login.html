@@ -17,7 +17,15 @@
             password: "Password",
             login: "Login",
             invalid_credentials: "Invalid credentials",
-            internal_error: "Unexpected internal error. See logs for more details"
+            internal_error: "Unexpected internal error. See logs for more details",
+            qr_or: "or",
+            qr_bind: "Bind 115 account (one-time scan)",
+            qr_scan_hint: "Open the 115 app and scan this QR code, then confirm on your phone.",
+            qr_waiting: "Waiting for scan…",
+            qr_scanned: "Scanned — confirm in the 115 app…",
+            qr_denied: "This 115 account is not authorized for this instance.",
+            qr_expired: "QR code expired. Reload the page to try again.",
+            qr_error: "115 QR binding failed. Try again or use username/password."
         };
     </script>
     <script src="login/locale"></script>
@@ -47,6 +55,57 @@
         var body = "username=" + encodeURIComponent(username) + "&password=" + encodeURIComponent(password) + "&returnURL=" + encodeURIComponent(returnURL);
         xhr.send(body);
     }
+
+    var qrTimer = null;
+    function qrSetHint(t) {
+        var el = document.getElementById("qr-hint");
+        if (el) el.innerHTML = t;
+    }
+    function qrShowError(t) {
+        var el = document.getElementsByClassName("login-error")[0];
+        if (el) el.innerHTML = t;
+    }
+    function stopQR() {
+        if (qrTimer) { clearInterval(qrTimer); qrTimer = null; }
+    }
+    function startQRLogin() {
+        var btn = document.getElementById("qr-login-button");
+        if (btn) btn.disabled = true;
+        fetch("login/qr/start", {method: "POST"}).then(function(r) { return r.json(); }).then(function(d) {
+            if (!d.qr_url) throw new Error("no qr_url");
+            var c = document.getElementById("qr-container");
+            c.style.display = "block";
+            var code = document.getElementById("qr-code");
+            code.innerHTML = "";
+            new QRCode(code, {text: d.qr_url, width: 180, height: 180, correctLevel: QRCode.CorrectLevel.M});
+            qrSetHint(localeStrings.qr_scan_hint || localeStrings.qr_waiting);
+            pollQR(d.session_id);
+        }).catch(function() {
+            qrShowError(localeStrings.qr_error);
+            if (btn) btn.disabled = false;
+        });
+    }
+    function pollQR(id) {
+        stopQR();
+        qrTimer = setInterval(function() {
+            fetch("login/qr/status?session_id=" + encodeURIComponent(id)).then(function(r) { return r.json(); }).then(function(d) {
+                if (d.status === "signed_in") {
+                    stopQR();
+                    window.location.replace(document.getElementById("returnURL").value || "/");
+                } else if (d.status === "scanned") {
+                    qrSetHint(localeStrings.qr_scanned);
+                } else if (d.status === "waiting") {
+                    qrSetHint(localeStrings.qr_waiting);
+                } else if (d.status === "denied") {
+                    stopQR(); qrShowError(localeStrings.qr_denied);
+                } else if (d.status === "expired" || d.status === "canceled") {
+                    stopQR(); qrShowError(localeStrings.qr_expired);
+                } else if (d.status === "error") {
+                    stopQR(); qrShowError(d.error || localeStrings.qr_error);
+                }
+            }).catch(function() { stopQR(); qrShowError(localeStrings.qr_error); });
+        }, 2000);
+    }
 </script>
 
 <body class="login">
@@ -71,6 +130,18 @@
                     <input id="login-button" class="btn btn-primary" type="submit" value="Login">
                 </div>
             </form>
+
+            {{if .QR115}}
+            <div class="qr-section">
+                <div class="qr-divider"><span id="qr-or-text"></span></div>
+                <button type="button" class="btn btn-secondary" id="qr-login-button" onclick="startQRLogin()"></button>
+                <div id="qr-container" style="display:none">
+                    <div id="qr-code"></div>
+                    <div id="qr-hint" class="qr-hint"></div>
+                </div>
+            </div>
+            <script src="login/qrcode.min.js"></script>
+            {{end}}
         </div>
     </div>
 
@@ -82,5 +153,9 @@
     document.getElementById("username").placeholder = localeStrings.username;
     document.getElementById("password").placeholder = localeStrings.password;
     document.getElementById("login-button").value = localeStrings.login;
+    var qrOr = document.getElementById("qr-or-text");
+    if (qrOr) qrOr.innerText = localeStrings.qr_or;
+    var qrBtn = document.getElementById("qr-login-button");
+    if (qrBtn) qrBtn.innerText = localeStrings.qr_bind;
 </script>
 </html>

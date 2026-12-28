@@ -1,19 +1,22 @@
 // Package pan115 resolves 115 cloud-transcoded HLS variants for local files
-// through a 115 MCP gateway server.
+// by talking to the 115 app APIs directly (proapi.115.com), authenticated by
+// a configured account cookie string:
 //
-// Stash itself never talks to 115 directly for metadata: pickcode lookup and
-// variant URL resolution are MCP tools/call requests to the gateway
-// (115-search_files and 115-get_m3u8_urls). Only playlist/segment fetches go
-// to 115 CDN hosts, using the User-Agent returned by the gateway.
+//   - file search (pickcode lookup by basename+size):
+//     GET /android/files/search
+//   - transcoded variant URLs:
+//     POST /android/2.0/video/play (returns per-definition m3u8 URLs)
 //
-// Rate limiting is deliberate: gateway API calls are serialized at one per
-// second, results are cached (pickcodes indefinitely, variant lists for 24h,
-// misses for 1h), and repeated gateway failures open a circuit breaker so a
-// sick or rate-limited account is left alone instead of being hammered.
+// Playlist/segment fetches go to 115 CDN hosts using the android app
+// User-Agent the URLs were issued for.
+//
+// Rate limiting is deliberate: API calls are serialized at one per second,
+// results are cached (pickcodes indefinitely, variant lists for 24h, misses
+// for 1h), and repeated failures open a circuit breaker so a sick or
+// rate-limited account is left alone instead of being hammered.
 package pan115
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,16 +34,21 @@ import (
 )
 
 const (
-	envURL   = "STASH_PAN115_MCP_URL"
-	envToken = "STASH_PAN115_MCP_TOKEN"
+	envCookies     = "STASH_PAN115_COOKIES"
+	envCookiesPath = "STASH_PAN115_COOKIES_PATH"
 
-	apiInterval       = time.Second
-	qualTTL           = 24 * time.Hour
-	qualNegativeTTL   = time.Hour
-	breakerCooldown   = 10 * time.Minute
-	breakerThreshold  = 3
-	gatewayToolSearch = "115-search_files"
-	gatewayToolM3U8   = "115-get_m3u8_urls"
+	apiInterval      = time.Second
+	qualTTL          = 24 * time.Hour
+	qualNegativeTTL  = time.Hour
+	breakerCooldown  = 10 * time.Minute
+	breakerThreshold = 3
+
+	// VideoUA is the 115 android app User-Agent the transcoded URLs are
+	// issued for and must be fetched with.
+	VideoUA = "Mozilla/5.0 115disk/37.2.2 115Browser/37.2.2 115wangpan_android/37.2.2"
+
+	defaultAPIBase = "https://proapi.115.com"
+	defaultQRBase  = "https://qrcodeapi.115.com"
 )
 
 var errBreakerOpen = errors.New("pan115: circuit breaker open, backing off")
@@ -115,19 +123,21 @@ type qualEntry struct {
 	negative  bool
 }
 
-// Client resolves 115 variants through an MCP gateway. Safe for concurrent use.
+// Client resolves 115 variants directly against the 115 app APIs using a
+// configured account cookie string. Safe for concurrent use.
 type Client struct {
-	baseURL string
-	token   string
+	cookies string
+	userID  string
+
+	apiBase string
+	qrBase  string
 
 	apiHTTP     *http.Client
 	segmentHTTP *http.Client
 
-	apiMu sync.Mutex // serializes gateway calls (init, throttle, rpc)
+	apiMu sync.Mutex // serializes API calls (throttle, breaker)
 
 	mu         sync.Mutex
-	sessionID  string
-	nextID     int
 	nextCall   time.Time
 	breakUntil time.Time
 	consecFail int
@@ -135,11 +145,15 @@ type Client struct {
 	quals      map[string]qualEntry
 }
 
-// New creates a Client for the given MCP gateway endpoint.
-func New(baseURL, token string) *Client {
+// New creates a Client authenticated by the given 115 cookie string
+// ("UID=...; CID=...; SEID=...; KID=...").
+func New(cookies string) *Client {
+	cookies = strings.TrimSpace(cookies)
 	return &Client{
-		baseURL:     baseURL,
-		token:       token,
+		cookies:     cookies,
+		userID:      userIDFromCookies(cookies),
+		apiBase:     defaultAPIBase,
+		qrBase:      defaultQRBase,
 		apiHTTP:     &http.Client{Timeout: 15 * time.Second},
 		segmentHTTP: &http.Client{},
 		picks:       make(map[fileKey]pickEntry),
@@ -147,13 +161,71 @@ func New(baseURL, token string) *Client {
 	}
 }
 
-var defaultClient = New(os.Getenv(envURL), os.Getenv(envToken))
+func cookiesFromEnv() string {
+	if v := strings.TrimSpace(os.Getenv(envCookies)); v != "" {
+		return v
+	}
+	if p := strings.TrimSpace(os.Getenv(envCookiesPath)); p != "" {
+		if b, err := os.ReadFile(p); err == nil {
+			return strings.TrimSpace(string(b))
+		}
+	}
+	return ""
+}
+
+var defaultClient = New(cookiesFromEnv())
 
 // Default returns the env-configured shared client.
 func Default() *Client { return defaultClient }
 
-// Enabled reports whether a gateway endpoint is configured.
-func (c *Client) Enabled() bool { return c.baseURL != "" }
+// Enabled reports whether 115 credentials are configured.
+func (c *Client) Enabled() bool {
+	c.apiMu.Lock()
+	defer c.apiMu.Unlock()
+	return c.cookies != ""
+}
+
+// Enrolled reports whether this instance is currently bound to a 115
+// account (credentials loaded from env/file or a QR enrollment).
+func (c *Client) Enrolled() bool { return c.Enabled() }
+
+// SetCookies hot-swaps the account cookies (e.g. after QR enrollment or
+// renewal) and drops pickcode/variant caches from the previous credentials.
+func (c *Client) SetCookies(cookies string) {
+	c.apiMu.Lock()
+	defer c.apiMu.Unlock()
+	c.cookies = strings.TrimSpace(cookies)
+	c.userID = userIDFromCookies(c.cookies)
+	c.mu.Lock()
+	c.picks = make(map[fileKey]pickEntry)
+	c.quals = make(map[string]qualEntry)
+	c.mu.Unlock()
+	c.nextCall = time.Time{}
+	c.breakUntil = time.Time{}
+	c.consecFail = 0
+}
+
+// AllowedUserID returns the numeric user id from the configured cookies
+// (the UID value before "_"), or "" when unconfigured/unparseable.
+func (c *Client) AllowedUserID() string {
+	c.apiMu.Lock()
+	defer c.apiMu.Unlock()
+	return c.userID
+}
+
+func userIDFromCookies(cookies string) string {
+	for _, part := range strings.Split(cookies, ";") {
+		part = strings.TrimSpace(part)
+		if strings.HasPrefix(part, "UID=") {
+			v := strings.TrimSpace(strings.TrimPrefix(part, "UID="))
+			if i := strings.Index(v, "_"); i >= 0 {
+				return v[:i]
+			}
+			return v
+		}
+	}
+	return ""
+}
 
 // QualitiesForFile returns cached or freshly resolved transcoded variants for
 // the file with the given basename/size, plus its pickcode. A file with no
@@ -225,10 +297,7 @@ func (c *Client) pickcodeFor(key fileKey) (string, error) {
 	if keyword == "" {
 		keyword = key.basename
 	}
-	res, err := c.callTool(gatewayToolSearch, map[string]any{
-		"keyword": keyword,
-		"limit":   20,
-	})
+	res, err := c.searchEntries(keyword)
 	if err != nil {
 		return "", err
 	}
@@ -244,12 +313,11 @@ func (c *Client) pickcodeFor(key fileKey) (string, error) {
 }
 
 func (c *Client) fetchQualities(pickcode string) (Qualities, error) {
-	res, err := c.callTool(gatewayToolM3U8, map[string]any{"pick_code": pickcode})
+	urls, err := c.fetchVideoURLs(pickcode)
 	if err != nil {
 		return Qualities{}, err
 	}
-	urls, ua := parseM3U8Result(res)
-	q := Qualities{UserAgent: ua}
+	q := Qualities{UserAgent: VideoUA}
 	for def, u := range urls {
 		q.Variants = append(q.Variants, Variant{Definition: def, URL: u})
 	}
@@ -261,31 +329,108 @@ func (c *Client) fetchQualities(pickcode string) (Qualities, error) {
 	return q, nil
 }
 
-// callTool performs one throttled MCP tools/call against the gateway.
-func (c *Client) callTool(name string, args map[string]any) (any, error) {
+// apiCall performs one throttled, serialized 115 app-API request and decodes
+// the JSON response object.
+func (c *Client) apiCall(method, urlPath string, params url.Values) (map[string]any, error) {
 	c.apiMu.Lock()
 	defer c.apiMu.Unlock()
 
 	if err := c.throttleLocked(); err != nil {
 		return nil, err
 	}
-	if err := c.ensureInitializedLocked(); err != nil {
+	u := strings.TrimSuffix(c.apiBase, "/") + urlPath
+	var body io.Reader
+	if method == http.MethodGet {
+		if encoded := params.Encode(); encoded != "" {
+			u += "?" + encoded
+		}
+	} else {
+		body = strings.NewReader(params.Encode())
+	}
+	req, err := http.NewRequest(method, u, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Cookie", c.cookies)
+	req.Header.Set("User-Agent", VideoUA)
+	req.Header.Set("Accept", "application/json")
+	if method == http.MethodPost {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	resp, err := c.apiHTTP.Do(req)
+	if err != nil {
 		c.noteFailureLocked()
 		return nil, err
 	}
-	res, err := c.rpcLocked("tools/call", map[string]any{"name": name, "arguments": args})
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		c.mu.Lock()
-		c.sessionID = ""
-		c.mu.Unlock()
 		c.noteFailureLocked()
 		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		c.noteFailureLocked()
+		return nil, fmt.Errorf("pan115: 115 API HTTP %d", resp.StatusCode)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		c.noteFailureLocked()
+		return nil, fmt.Errorf("pan115: invalid 115 API response: %w", err)
 	}
 	c.noteSuccessLocked()
-	return parseToolResult(res)
+	return parsed, nil
 }
 
-// throttleLocked enforces the 1/sec gateway budget and the circuit breaker.
+func apiStateError(resp map[string]any) (msg string, failed bool) {
+	if st, ok := resp["state"].(bool); ok && !st {
+		if e, ok := resp["error"].(string); ok {
+			return e, true
+		}
+		return "request failed", true
+	}
+	return "", false
+}
+
+// searchEntries calls GET /android/files/search and returns its data payload.
+func (c *Client) searchEntries(keyword string) (any, error) {
+	params := url.Values{}
+	params.Set("aid", "1")
+	params.Set("cid", "0")
+	params.Set("limit", "50")
+	params.Set("offset", "0")
+	params.Set("show_dir", "1")
+	params.Set("search_value", keyword)
+	resp, err := c.apiCall(http.MethodGet, "/android/files/search", params)
+	if err != nil {
+		return nil, err
+	}
+	if msg, failed := apiStateError(resp); failed {
+		return nil, fmt.Errorf("pan115: search failed: %s", msg)
+	}
+	return resp["data"], nil
+}
+
+// fetchVideoURLs calls POST /android/2.0/video/play and returns
+// definition -> transcoded m3u8 URL. A still-transcoding file returns an
+// empty map (fail-open: no 115 endpoints).
+func (c *Client) fetchVideoURLs(pickcode string) (map[int]string, error) {
+	params := url.Values{}
+	params.Set("pickcode", pickcode)
+	params.Set("user_id", c.userID)
+	resp, err := c.apiCall(http.MethodPost, "/android/2.0/video/play", params)
+	if err != nil {
+		return nil, err
+	}
+	if msg, failed := apiStateError(resp); failed {
+		if strings.Contains(msg, "转码中") {
+			return map[int]string{}, nil
+		}
+		return nil, fmt.Errorf("pan115: video/play failed: %s", msg)
+	}
+	return parseVideoURLs(resp), nil
+}
+
+// throttleLocked enforces the 1/sec 115 API budget and the circuit breaker.
 // Caller must hold apiMu.
 func (c *Client) throttleLocked() error {
 	c.mu.Lock()
@@ -322,140 +467,18 @@ func (c *Client) noteSuccessLocked() {
 	c.consecFail = 0
 }
 
-func (c *Client) ensureInitializedLocked() error {
-	c.mu.Lock()
-	ready := c.sessionID != ""
-	c.mu.Unlock()
-	if ready {
-		return nil
-	}
-	if _, err := c.rpcLocked("initialize", map[string]any{
-		"protocolVersion": "2025-03-26",
-		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "stash-pan115", "version": "1.0"},
-	}); err != nil {
-		return err
-	}
-	// Best-effort; stateless servers may not need the notification.
-	_, _ = c.rpcLocked("notifications/initialized", nil)
-	return nil
-}
-
-func (c *Client) rpcLocked(method string, params any) (any, error) {
-	c.mu.Lock()
-	c.nextID++
-	id := c.nextID
-	sid := c.sessionID
-	c.mu.Unlock()
-
-	payload, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"method":  method,
-		"params":  params,
-	})
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequest(http.MethodPost, c.baseURL, bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	if c.token != "" {
-		req.Header.Set("Authorization", c.token)
-	}
-	if sid != "" {
-		req.Header.Set("Mcp-Session-Id", sid)
-	}
-	resp, err := c.apiHTTP.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if s := resp.Header.Get("Mcp-Session-Id"); s != "" {
-		c.mu.Lock()
-		c.sessionID = s
-		c.mu.Unlock()
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("pan115: gateway %s HTTP %d", method, resp.StatusCode)
-	}
-	parsed := parseRPCBody(body)
-	if e, ok := parsed["error"]; ok && e != nil {
-		return nil, fmt.Errorf("pan115: gateway %s error: %v", method, e)
-	}
-	if r, ok := parsed["result"]; ok {
-		return r, nil
-	}
-	return parsed, nil
-}
-
-func parseRPCBody(body []byte) map[string]any {
-	text := strings.TrimSpace(string(body))
-	// SSE framing: last data: line wins.
-	last := ""
-	for _, line := range strings.Split(text, "\n") {
-		if strings.HasPrefix(line, "data:") {
-			last = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		}
-	}
-	if last != "" {
-		text = last
-	}
-	out := map[string]any{}
-	_ = json.Unmarshal([]byte(text), &out)
-	return out
-}
-
-func parseToolResult(result any) (any, error) {
-	m, ok := result.(map[string]any)
-	if !ok {
-		return result, nil
-	}
-	if sc, ok := m["structuredContent"]; ok && sc != nil {
-		return sc, nil
-	}
-	if content, ok := m["content"].([]any); ok {
-		for _, item := range content {
-			im, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			if txt, ok := im["text"].(string); ok && txt != "" {
-				var v any
-				if err := json.Unmarshal([]byte(txt), &v); err == nil {
-					return v, nil
-				}
-			}
-		}
-	}
-	return nil, fmt.Errorf("pan115: unparsable gateway tool result: %T", result)
-}
-
 // parseSearchResult finds the entry matching basename+size anywhere in the
-// gateway's search response shape.
+// 115 search response shape (app API fields fn/fs/pc, tolerating name/size/
+// pick_code spellings).
 func parseSearchResult(v any, basename string, size int64) (pickcode, sha1 string, found bool) {
 	var walk func(n any) bool
 	walk = func(n any) bool {
 		switch t := n.(type) {
 		case map[string]any:
-			name, _ := t["name"].(string)
-			sz, _ := t["size"].(float64)
-			if name == basename && int64(sz) == size {
-				if pc, ok := t["pick_code"].(string); ok && pc != "" {
+			if entryString(t, "fn", "name", "file_name") == basename && entryInt64(t, "fs", "size", "file_size") == size {
+				if pc := entryString(t, "pc", "pick_code", "pickcode"); pc != "" {
 					pickcode = pc
-					sha1, _ = t["sha1"].(string)
-					return true
-				}
-				if pc, ok := t["pickcode"].(string); ok && pc != "" {
-					pickcode = pc
-					sha1, _ = t["sha1"].(string)
+					sha1 = entryString(t, "sha1")
 					return true
 				}
 			}
@@ -477,42 +500,49 @@ func parseSearchResult(v any, basename string, size int64) (pickcode, sha1 strin
 	return pickcode, sha1, found
 }
 
-// parseM3U8Result extracts definition->URL and User-Agent from the gateway's
-// get_m3u8_urls response: {data:{urls:{"4":"https://…"},headers:{…}}}.
-func parseM3U8Result(v any) (map[int]string, string) {
-	urls := map[int]string{}
-	ua := ""
-	var walk func(n any)
-	walk = func(n any) {
-		switch t := n.(type) {
-		case map[string]any:
-			if raw, ok := t["urls"].(map[string]any); ok {
-				for k, val := range raw {
-					if s, ok := val.(string); ok && strings.HasPrefix(s, "http") {
-						if def, err := strconv.Atoi(k); err == nil {
-							urls[def] = s
-						}
-					}
-				}
-			}
-			if hdrs, ok := t["headers"].(map[string]any); ok {
-				if s, ok := hdrs["User-Agent"].(string); ok {
-					ua = s
-				} else if s, ok := hdrs["user-agent"].(string); ok {
-					ua = s
-				}
-			}
-			for _, val := range t {
-				walk(val)
-			}
-		case []any:
-			for _, val := range t {
-				walk(val)
+func entryString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s, ok := m[k].(string); ok && s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func entryInt64(m map[string]any, keys ...string) int64 {
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case float64:
+			return int64(v)
+		case string:
+			if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
+				return n
 			}
 		}
 	}
-	walk(v)
-	return urls, ua
+	return 0
+}
+
+// parseVideoURLs extracts definition->URL from a video/play response:
+// {data:{video_url:[{definition,url}, ...]}}.
+func parseVideoURLs(resp map[string]any) map[int]string {
+	urls := map[int]string{}
+	data, _ := resp["data"].(map[string]any)
+	if data == nil {
+		return urls
+	}
+	list, _ := data["video_url"].([]any)
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		u := entryString(m, "url")
+		if u != "" && strings.HasPrefix(u, "http") {
+			urls[int(entryInt64(m, "definition"))] = u
+		}
+	}
+	return urls
 }
 
 // FetchVariantPlaylist GETs one upstream variant playlist with the given UA.

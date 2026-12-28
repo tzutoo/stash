@@ -80,6 +80,13 @@ func authenticateHandler() func(http.Handler) http.Handler {
 			r = session.SetLocalRequest(r)
 			ctx := r.Context()
 
+			// 115 trust-machine mode: this instance was bound to a 115
+			// account via one-time QR enrollment (see session_qr115.go).
+			if qr115TrustMachineOK() {
+				next.ServeHTTP(w, r)
+				return
+			}
+
 			// Check for signed media requests
 			if username, ok := authenticateSignedRequest(r); ok {
 				ctx := r.Context()

@@ -14,77 +14,63 @@ import (
 const testBasename = "demo-010123-01 test video_2023-01-01.mp4"
 const testSize = int64(1825775250)
 
-type fakeGateway struct {
+const testCookies = "UID=12345_testuid; CID=testcid; SEID=testseid; KID=testkid"
+
+type fakeProapi struct {
 	searchCalls int32
-	m3u8Calls   int32
+	videoCalls  int32
 	variantBase string
+	transcoding bool
 }
 
-func (g *fakeGateway) handler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Method string          `json:"method"`
-			Params json.RawMessage `json:"params"`
-			ID     int             `json:"id"`
+func (g *fakeProapi) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/android/files/search", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("Cookie"), "UID=12345_testuid") || r.Header.Get("User-Agent") != VideoUA {
+			w.WriteHeader(http.StatusForbidden)
+			return
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		atomic.AddInt32(&g.searchCalls, 1)
 		w.Header().Set("Content-Type", "application/json")
-		enc := json.NewEncoder(w)
-		switch req.Method {
-		case "initialize":
-			w.Header().Set("Mcp-Session-Id", "test-session")
-			_ = enc.Encode(map[string]any{
-				"jsonrpc": "2.0", "id": req.ID,
-				"result": map[string]any{"protocolVersion": "2025-03-26", "capabilities": map[string]any{}},
-			})
-		case "notifications/initialized":
-			w.WriteHeader(http.StatusAccepted)
-		case "tools/call":
-			var p struct {
-				Name      string         `json:"name"`
-				Arguments map[string]any `json:"arguments"`
-			}
-			_ = json.Unmarshal(req.Params, &p)
-			var structured any
-			switch p.Name {
-			case gatewayToolSearch:
-				atomic.AddInt32(&g.searchCalls, 1)
-				structured = map[string]any{
-					"state": true,
-					"data": map[string]any{"files": []any{
-						map[string]any{"name": "other.mp4", "size": float64(123), "pick_code": "otherpick", "sha1": "AAAA"},
-						map[string]any{"name": testBasename, "size": float64(testSize), "pick_code": "pick123", "sha1": "ABCDEF0123"},
-					}},
-				}
-			case gatewayToolM3U8:
-				atomic.AddInt32(&g.m3u8Calls, 1)
-				structured = map[string]any{
-					"state": true,
-					"data": map[string]any{
-						"urls": map[string]any{
-							"4": g.variantBase + "/1080.m3u8",
-							"5": g.variantBase + "/4k.m3u8",
-						},
-						"headers": map[string]any{"User-Agent": "TestUA/1.0"},
-					},
-				}
-			default:
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			_ = enc.Encode(map[string]any{
-				"jsonrpc": "2.0", "id": req.ID,
-				"result": map[string]any{"structuredContent": structured},
-			})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"state": true,
+			"data": []any{
+				map[string]any{"fn": "other.mp4", "fs": "123", "pc": "otherpick", "sha1": "AAAA"},
+				map[string]any{"fn": testBasename, "fs": "1825775250", "pc": "pick123", "sha1": "ABCDEF0123"},
+			},
+		})
 	})
+	mux.HandleFunc("/android/2.0/video/play", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil || r.Form.Get("pickcode") != "pick123" || r.Form.Get("user_id") != "12345" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		atomic.AddInt32(&g.videoCalls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		if g.transcoding {
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": false, "error": "转码中，请稍后再试"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"state": true,
+			"data": map[string]any{"video_url": []any{
+				map[string]any{"definition": 4, "url": g.variantBase + "/1080.m3u8"},
+				map[string]any{"definition": 5, "url": g.variantBase + "/4k.m3u8"},
+			}},
+		})
+	})
+	return mux
+}
+
+func newTestClient(apiURL string) *Client {
+	c := New(testCookies)
+	c.apiBase = apiURL
+	return c
 }
 
 func TestQualitiesForFileCachesGatewayCalls(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("User-Agent") != "TestUA/1.0" {
+		if r.Header.Get("User-Agent") != VideoUA {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -92,11 +78,11 @@ func TestQualitiesForFileCachesGatewayCalls(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	gw := &fakeGateway{variantBase: upstream.URL}
+	gw := &fakeProapi{variantBase: upstream.URL}
 	gateway := httptest.NewServer(gw.handler())
 	defer gateway.Close()
 
-	c := New(gateway.URL, "")
+	c := newTestClient(gateway.URL)
 
 	quals, pickcode, err := c.QualitiesForFile(testBasename, testSize)
 	if err != nil {
@@ -108,19 +94,19 @@ func TestQualitiesForFileCachesGatewayCalls(t *testing.T) {
 	if len(quals.Variants) != 2 || quals.Variants[0].Definition != 5 || quals.Variants[1].Definition != 4 {
 		t.Fatalf("variants = %+v, want definitions [5 4]", quals.Variants)
 	}
-	if quals.UserAgent != "TestUA/1.0" {
-		t.Fatalf("UA = %q", quals.UserAgent)
+	if quals.UserAgent != VideoUA {
+		t.Fatalf("UA = %q, want VideoUA", quals.UserAgent)
 	}
 
-	// Second call must be served from cache: no new gateway calls.
+	// Second call must be served from cache: no new API calls.
 	if _, _, err := c.QualitiesForFile(testBasename, testSize); err != nil {
 		t.Fatalf("second QualitiesForFile: %v", err)
 	}
 	if got := atomic.LoadInt32(&gw.searchCalls); got != 1 {
 		t.Fatalf("search calls = %d, want 1", got)
 	}
-	if got := atomic.LoadInt32(&gw.m3u8Calls); got != 1 {
-		t.Fatalf("m3u8 calls = %d, want 1", got)
+	if got := atomic.LoadInt32(&gw.videoCalls); got != 1 {
+		t.Fatalf("video calls = %d, want 1", got)
 	}
 
 	// Variant playlist fetch uses the returned UA.
@@ -147,7 +133,7 @@ func TestFetchMediaPlaylistFollowsMaster(t *testing.T) {
 	upstream := httptest.NewServer(mux)
 	defer upstream.Close()
 
-	c := New(upstream.URL, "")
+	c := New(testCookies)
 
 	body, effectiveURL, err := c.FetchMediaPlaylist(context.Background(), upstream.URL+"/master.m3u8", "TestUA/1.0")
 	if err != nil {
@@ -171,11 +157,11 @@ func TestFetchMediaPlaylistFollowsMaster(t *testing.T) {
 }
 
 func TestQualitiesForFileNotFoundIsCached(t *testing.T) {
-	gw := &fakeGateway{}
+	gw := &fakeProapi{}
 	gateway := httptest.NewServer(gw.handler())
 	defer gateway.Close()
 
-	c := New(gateway.URL, "")
+	c := newTestClient(gateway.URL)
 	for i := 0; i < 2; i++ {
 		quals, pickcode, err := c.QualitiesForFile("missing.mp4", 999)
 		if err != nil {
@@ -188,8 +174,28 @@ func TestQualitiesForFileNotFoundIsCached(t *testing.T) {
 	if got := atomic.LoadInt32(&gw.searchCalls); got != 1 {
 		t.Fatalf("search calls = %d, want 1 (not-found cached)", got)
 	}
-	if got := atomic.LoadInt32(&gw.m3u8Calls); got != 0 {
-		t.Fatalf("m3u8 calls = %d, want 0", got)
+	if got := atomic.LoadInt32(&gw.videoCalls); got != 0 {
+		t.Fatalf("video calls = %d, want 0", got)
+	}
+}
+
+func TestQualitiesTranscodingIsNegativeCached(t *testing.T) {
+	gw := &fakeProapi{transcoding: true}
+	gateway := httptest.NewServer(gw.handler())
+	defer gateway.Close()
+
+	c := newTestClient(gateway.URL)
+	for i := 0; i < 2; i++ {
+		quals, pickcode, err := c.QualitiesForFile(testBasename, testSize)
+		if err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+		if pickcode != "pick123" || len(quals.Variants) != 0 {
+			t.Fatalf("call %d: pickcode=%q variants=%v, want pick with no variants while transcoding", i, pickcode, quals.Variants)
+		}
+	}
+	if got := atomic.LoadInt32(&gw.videoCalls); got != 1 {
+		t.Fatalf("video calls = %d, want 1 (negative cached)", got)
 	}
 }
 

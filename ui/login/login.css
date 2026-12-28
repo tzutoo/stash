@@ -116,6 +116,39 @@ button, input {
     padding-bottom: 1rem;
 }
 
+.qr-section {
+    margin-top: 1.25rem;
+    text-align: center;
+}
+
+.qr-divider {
+    border-top: 1px solid #d9e2ec;
+    margin-bottom: 1rem;
+}
+
+.qr-divider span {
+    background: #fff;
+    position: relative;
+    top: -0.65em;
+    padding: 0 0.5rem;
+    color: #5c7080;
+    font-size: 80%;
+}
+
+#qr-code {
+    margin: 1rem auto 0.5rem;
+}
+
+#qr-code img, #qr-code canvas {
+    margin: 0 auto;
+}
+
+.qr-hint {
+    font-size: 80%;
+    color: #5c7080;
+    padding-top: 0.5rem;
+}
+
 @media (max-width: 576px) {
     .card {
         width: 100%;

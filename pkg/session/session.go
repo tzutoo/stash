@@ -63,9 +63,6 @@ func NewStore(c SessionConfig) *Store {
 }
 
 func (s *Store) Login(w http.ResponseWriter, r *http.Request) error {
-	// ignore error - we want a new session regardless
-	newSession, _ := s.sessionStore.Get(r, cookieName)
-
 	username := r.FormValue(usernameFormKey)
 	password := r.FormValue(passwordFormKey)
 
@@ -73,6 +70,16 @@ func (s *Store) Login(w http.ResponseWriter, r *http.Request) error {
 	if !s.config.ValidateCredentials(username, password) {
 		return &InvalidCredentialsError{Username: username}
 	}
+
+	return s.LoginAsUser(w, r, username)
+}
+
+// LoginAsUser creates a session for username without credential validation.
+// Callers must authenticate the user by other means first (e.g. 115 QR scan
+// verified against the configured account UID).
+func (s *Store) LoginAsUser(w http.ResponseWriter, r *http.Request, username string) error {
+	// ignore error - we want a new session regardless
+	newSession, _ := s.sessionStore.Get(r, cookieName)
 
 	// since we only have one user, don't leak the name
 	logger.Info("User logged in")

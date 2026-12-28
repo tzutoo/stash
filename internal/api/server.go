@@ -230,6 +230,8 @@ func Initialize() (*Server, error) {
 
 	r.Get(loginEndpoint, handleLogin())
 	r.Post(loginEndpoint, handleLoginPost())
+	r.Post(loginEndpoint+"/qr/start", handle115QRStart())
+	r.Get(loginEndpoint+"/qr/status", handle115QRStatus())
 	r.Get(logoutEndpoint, handleLogout())
 	r.Get(loginLocaleEndpoint, handleLoginLocale(cfg))
 	r.HandleFunc(loginEndpoint+"/*", func(w http.ResponseWriter, r *http.Request) {
