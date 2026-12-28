@@ -136,6 +136,40 @@ func TestQualitiesForFileCachesGatewayCalls(t *testing.T) {
 	}
 }
 
+func TestFetchMediaPlaylistFollowsMaster(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/master.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=123\nmedia.m3u8\n"))
+	})
+	mux.HandleFunc("/media.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("#EXTM3U\n#EXTINF:6.0,\nseg0.ts\n#EXT-X-ENDLIST\n"))
+	})
+	upstream := httptest.NewServer(mux)
+	defer upstream.Close()
+
+	c := New(upstream.URL, "")
+
+	body, effectiveURL, err := c.FetchMediaPlaylist(context.Background(), upstream.URL+"/master.m3u8", "TestUA/1.0")
+	if err != nil {
+		t.Fatalf("FetchMediaPlaylist(master): %v", err)
+	}
+	if !strings.Contains(body, "seg0.ts") {
+		t.Fatalf("media body = %q, want segment lines", body)
+	}
+	if effectiveURL != upstream.URL+"/media.m3u8" {
+		t.Fatalf("effectiveURL = %q, want media URL", effectiveURL)
+	}
+
+	// Direct media playlist passes through with the same URL.
+	body, effectiveURL, err = c.FetchMediaPlaylist(context.Background(), upstream.URL+"/media.m3u8", "TestUA/1.0")
+	if err != nil {
+		t.Fatalf("FetchMediaPlaylist(media): %v", err)
+	}
+	if !strings.Contains(body, "seg0.ts") || effectiveURL != upstream.URL+"/media.m3u8" {
+		t.Fatalf("direct media: body=%q url=%q", body, effectiveURL)
+	}
+}
+
 func TestQualitiesForFileNotFoundIsCached(t *testing.T) {
 	gw := &fakeGateway{}
 	gateway := httptest.NewServer(gw.handler())

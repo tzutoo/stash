@@ -300,7 +300,7 @@ func (rs sceneRoutes) Stream115HLS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := client.FetchVariantPlaylist(r.Context(), variant.URL, quals.UserAgent)
+	body, effectiveURL, err := client.FetchMediaPlaylist(r.Context(), variant.URL, quals.UserAgent)
 	if err != nil {
 		logger.Warnf("[pan115] variant playlist fetch failed for scene %d: %v", scene.ID, err)
 		http.Error(w, "115 variant playlist unavailable", http.StatusBadGateway)
@@ -310,7 +310,7 @@ func (rs sceneRoutes) Stream115HLS(w http.ResponseWriter, r *http.Request) {
 	carry := r.URL.Query()
 	carry.Del("definition")
 	segBase := "/scene/" + strconv.Itoa(scene.ID) + "/stream.115.m3u8/seg"
-	rewritten := pan115.RewritePlaylist(body, variant.URL, segBase, pickcode, carry)
+	rewritten := pan115.RewritePlaylist(body, effectiveURL, segBase, pickcode, carry)
 
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	_, _ = io.WriteString(w, rewritten)

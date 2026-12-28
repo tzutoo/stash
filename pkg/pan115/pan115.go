@@ -515,6 +515,53 @@ func (c *Client) FetchVariantPlaylist(ctx context.Context, variantURL, userAgent
 	return string(body), nil
 }
 
+// FetchMediaPlaylist GETs a variant playlist, following one level of master
+// playlist (115 definition URLs return a master whose STREAM-INF entry points
+// at the media playlist). Returns the media playlist body and the effective
+// URL to resolve relative segment URIs against.
+func (c *Client) FetchMediaPlaylist(ctx context.Context, variantURL, userAgent string) (string, string, error) {
+	body, err := c.FetchVariantPlaylist(ctx, variantURL, userAgent)
+	if err != nil {
+		return "", "", err
+	}
+	if strings.Contains(body, "#EXTINF") || !strings.Contains(body, "#EXT-X-STREAM-INF") {
+		return body, variantURL, nil
+	}
+	sub, ok := firstStreamInfURI(body)
+	if !ok {
+		return "", "", fmt.Errorf("pan115: master playlist without variant URI")
+	}
+	base, err := url.Parse(variantURL)
+	if err != nil {
+		return "", "", err
+	}
+	ref, err := base.Parse(sub)
+	if err != nil {
+		return "", "", err
+	}
+	subURL := ref.String()
+	subBody, err := c.FetchVariantPlaylist(ctx, subURL, userAgent)
+	if err != nil {
+		return "", "", err
+	}
+	return subBody, subURL, nil
+}
+
+func firstStreamInfURI(body string) (string, bool) {
+	lines := strings.Split(body, "\n")
+	for i, ln := range lines {
+		if strings.HasPrefix(strings.TrimSpace(ln), "#EXT-X-STREAM-INF") {
+			for _, next := range lines[i+1:] {
+				if t := strings.TrimSpace(next); t != "" {
+					return t, true
+				}
+			}
+			return "", false
+		}
+	}
+	return "", false
+}
+
 // FetchSegment GETs one upstream segment/key with the given UA. Caller closes Body.
 func (c *Client) FetchSegment(ctx context.Context, segURL, userAgent string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, segURL, nil)
