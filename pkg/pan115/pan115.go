@@ -58,6 +58,30 @@ type Qualities struct {
 }
 
 // DefinitionLabel returns a human-readable label for a definition code.
+// DefaultDefinition is the 115 definition preferred for default playback.
+const DefaultDefinition = 4
+
+// DefaultOrder returns variants ordered for default playback: 1080p
+// (definition 4, when present) first, then descending by definition, with
+// original-size (100) last.
+func DefaultOrder(variants []Variant) []Variant {
+	out := make([]Variant, 0, len(variants))
+	rest := make([]Variant, 0, len(variants))
+	var orig []Variant
+	for _, v := range variants {
+		switch {
+		case v.Definition == DefaultDefinition:
+			out = append(out, v)
+		case v.Definition == 100:
+			orig = append(orig, v)
+		default:
+			rest = append(rest, v)
+		}
+	}
+	sort.Slice(rest, func(i, j int) bool { return rest[i].Definition > rest[j].Definition })
+	return append(append(out, rest...), orig...)
+}
+
 func DefinitionLabel(definition int) string {
 	switch definition {
 	case 1:

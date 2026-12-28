@@ -224,6 +224,41 @@ func TestRewritePlaylist(t *testing.T) {
 	}
 }
 
+func TestDefaultOrder(t *testing.T) {
+	defs := func(vs []Variant) []int {
+		out := []int{}
+		for _, v := range vs {
+			out = append(out, v.Definition)
+		}
+		return out
+	}
+	cases := []struct {
+		name string
+		in   []int
+		want []int
+	}{
+		{"1080p first", []int{5, 4, 3, 100}, []int{4, 5, 3, 100}},
+		{"no 1080p descending", []int{3, 5, 100}, []int{5, 3, 100}},
+		{"only 1080p", []int{4}, []int{4}},
+		{"empty", []int{}, []int{}},
+	}
+	for _, tc := range cases {
+		in := make([]Variant, len(tc.in))
+		for i, d := range tc.in {
+			in[i] = Variant{Definition: d}
+		}
+		got := defs(DefaultOrder(in))
+		if len(got) != len(tc.want) {
+			t.Fatalf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Fatalf("%s: got %v, want %v", tc.name, got, tc.want)
+			}
+		}
+	}
+}
+
 func TestDefinitionLabel(t *testing.T) {
 	cases := map[int]string{1: "SD 480p", 3: "HD 720p", 4: "1080p", 5: "4K", 100: "Original (transcoded)", 7: "7"}
 	for def, want := range cases {

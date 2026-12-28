@@ -259,7 +259,12 @@ func pick115Variant(variants []pan115.Variant, definition int) (pan115.Variant, 
 		}
 		return pan115.Variant{}, false
 	}
-	// Default: highest transcoded variant below original-size (100).
+	// Default: prefer 1080p, else highest transcoded variant below original-size (100).
+	for _, v := range variants {
+		if v.Definition == pan115.DefaultDefinition {
+			return v, true
+		}
+	}
 	best := -1
 	for i, v := range variants {
 		if v.Definition != 100 && (best == -1 || v.Definition > variants[best].Definition) {

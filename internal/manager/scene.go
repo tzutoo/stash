@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/stashapp/stash/internal/manager/config"
 	"github.com/stashapp/stash/pkg/ffmpeg"
@@ -156,6 +157,35 @@ func GetSceneStreamPaths(scene *models.Scene, directStreamURL *url.URL, maxStrea
 
 	// don't care if we can't get the container
 	container, _ := GetVideoFileContainer(pf)
+
+	// 115-hosted files (on the /115 mount) play direct or 115 cloud-transcoded
+	// only, with the preferred variant (1080p) first so it is the UI default.
+	// Falls through to the stock transcode endpoints when 115 resolution is
+	// unavailable.
+	if client := pan115.Default(); client.Enabled() && strings.HasPrefix(pf.Path, "/115/") {
+		if quals, _, err := client.QualitiesForFile(pf.Basename, pf.Size); err == nil && len(quals.Variants) > 0 {
+			make115Endpoint := func(v pan115.Variant) *SceneStreamEndpoint {
+				u := *directStreamURL
+				u.Path += ".115.m3u8"
+				q := u.Query()
+				q.Set("definition", strconv.Itoa(v.Definition))
+				u.RawQuery = q.Encode()
+				mime := ffmpeg.MimeHLS
+				label := "115 " + pan115.DefinitionLabel(v.Definition)
+				return &SceneStreamEndpoint{URL: u.String(), MimeType: &mime, Label: &label}
+			}
+			ordered := pan115.DefaultOrder(quals.Variants)
+			result := make([]*SceneStreamEndpoint, 0, len(ordered)+1)
+			result = append(result, make115Endpoint(ordered[0]))
+			if HasTranscode(scene, config.GetInstance().GetVideoFileNamingAlgorithm()) || ffmpeg.IsValidAudioForContainer(audioCodec, container) {
+				result = append(result, makeStreamEndpoint(directEndpointType, ""))
+			}
+			for _, v := range ordered[1:] {
+				result = append(result, make115Endpoint(v))
+			}
+			return result, nil
+		}
+	}
 
 	if HasTranscode(scene, config.GetInstance().GetVideoFileNamingAlgorithm()) || ffmpeg.IsValidAudioForContainer(audioCodec, container) {
 		endpoints = append(endpoints, makeStreamEndpoint(directEndpointType, ""))
