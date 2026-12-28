@@ -69,25 +69,37 @@ type Qualities struct {
 // DefaultDefinition is the 115 definition preferred for default playback.
 const DefaultDefinition = 4
 
-// DefaultOrder returns variants ordered for default playback: 1080p
-// (definition 4, when present) first, then descending by definition, with
-// original-size (100) last.
+// SupportedDefinition reports whether a 115 definition code is exposed for
+// playback. Only the cloud-transcoded 720p (3), 1080p (4) and 4K (5)
+// variants are offered; anything else the API returns (e.g. SD 480p or
+// original-size) is filtered out — originals are reached via direct stream.
+func SupportedDefinition(definition int) bool {
+	switch definition {
+	case 3, 4, 5:
+		return true
+	default:
+		return false
+	}
+}
+
+// DefaultOrder returns the supported variants ordered for default playback:
+// 1080p (definition 4, when present) first, then descending by definition.
+// Unsupported definitions are dropped.
 func DefaultOrder(variants []Variant) []Variant {
 	out := make([]Variant, 0, len(variants))
 	rest := make([]Variant, 0, len(variants))
-	var orig []Variant
 	for _, v := range variants {
 		switch {
+		case !SupportedDefinition(v.Definition):
+			// dropped
 		case v.Definition == DefaultDefinition:
 			out = append(out, v)
-		case v.Definition == 100:
-			orig = append(orig, v)
 		default:
 			rest = append(rest, v)
 		}
 	}
 	sort.Slice(rest, func(i, j int) bool { return rest[i].Definition > rest[j].Definition })
-	return append(append(out, rest...), orig...)
+	return append(out, rest...)
 }
 
 func DefinitionLabel(definition int) string {
@@ -319,6 +331,9 @@ func (c *Client) fetchQualities(pickcode string) (Qualities, error) {
 	}
 	q := Qualities{UserAgent: VideoUA}
 	for def, u := range urls {
+		if !SupportedDefinition(def) {
+			continue
+		}
 		q.Variants = append(q.Variants, Variant{Definition: def, URL: u})
 	}
 	sort.Slice(q.Variants, func(i, j int) bool { return q.Variants[i].Definition > q.Variants[j].Definition })

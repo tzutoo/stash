@@ -252,30 +252,30 @@ func (rs sceneRoutes) streamSegment(w http.ResponseWriter, r *http.Request, stre
 
 func pick115Variant(variants []pan115.Variant, definition int) (pan115.Variant, bool) {
 	if definition > 0 {
+		if !pan115.SupportedDefinition(definition) {
+			return pan115.Variant{}, false
+		}
 		for _, v := range variants {
-			if v.Definition == definition {
+			if v.Definition == definition && pan115.SupportedDefinition(v.Definition) {
 				return v, true
 			}
 		}
 		return pan115.Variant{}, false
 	}
-	// Default: prefer 1080p, else highest transcoded variant below original-size (100).
+	// Default: prefer 1080p, else highest supported transcoded variant.
 	for _, v := range variants {
-		if v.Definition == pan115.DefaultDefinition {
+		if v.Definition == pan115.DefaultDefinition && pan115.SupportedDefinition(v.Definition) {
 			return v, true
 		}
 	}
 	best := -1
 	for i, v := range variants {
-		if v.Definition != 100 && (best == -1 || v.Definition > variants[best].Definition) {
+		if pan115.SupportedDefinition(v.Definition) && (best == -1 || v.Definition > variants[best].Definition) {
 			best = i
 		}
 	}
 	if best >= 0 {
 		return variants[best], true
-	}
-	if len(variants) > 0 {
-		return variants[0], true
 	}
 	return pan115.Variant{}, false
 }

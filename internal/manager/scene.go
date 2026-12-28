@@ -78,7 +78,18 @@ func GetVideoFileContainer(file *models.VideoFile) (ffmpeg.Container, error) {
 	return container, nil
 }
 
+// streamQualities resolves 115 cloud-transcoded variants for a file.
+// *pan115.Client satisfies it in production; tests substitute a fake.
+type streamQualities interface {
+	Enabled() bool
+	QualitiesForFile(basename string, size int64) (pan115.Qualities, string, error)
+}
+
 func GetSceneStreamPaths(scene *models.Scene, directStreamURL *url.URL, maxStreamingTranscodeSize models.StreamingResolutionEnum) ([]*SceneStreamEndpoint, error) {
+	return getSceneStreamPaths(scene, directStreamURL, maxStreamingTranscodeSize, pan115.Default())
+}
+
+func getSceneStreamPaths(scene *models.Scene, directStreamURL *url.URL, maxStreamingTranscodeSize models.StreamingResolutionEnum, client streamQualities) ([]*SceneStreamEndpoint, error) {
 	if scene == nil {
 		return nil, fmt.Errorf("nil scene")
 	}
@@ -160,31 +171,37 @@ func GetSceneStreamPaths(scene *models.Scene, directStreamURL *url.URL, maxStrea
 
 	// 115-hosted files (on the /115 mount) play direct or 115 cloud-transcoded
 	// only, with the preferred variant (1080p) first so it is the UI default.
-	// Falls through to the stock transcode endpoints when 115 resolution is
-	// unavailable.
-	if client := pan115.Default(); client.Enabled() && strings.HasPrefix(pf.Path, "/115/") {
-		if quals, _, err := client.QualitiesForFile(pf.Basename, pf.Size); err == nil && len(quals.Variants) > 0 {
-			make115Endpoint := func(v pan115.Variant) *SceneStreamEndpoint {
-				u := *directStreamURL
-				u.Path += ".115.m3u8"
-				q := u.Query()
-				q.Set("definition", strconv.Itoa(v.Definition))
-				u.RawQuery = q.Encode()
-				mime := ffmpeg.MimeHLS
-				label := "115 " + pan115.DefinitionLabel(v.Definition)
-				return &SceneStreamEndpoint{URL: u.String(), MimeType: &mime, Label: &label}
-			}
+	// Local FFmpeg transcode endpoints are never offered for these files,
+	// even when 115 resolution is unavailable.
+	if client.Enabled() && strings.HasPrefix(pf.Path, "/115/") {
+		directEligible := HasTranscode(scene, config.GetInstance().GetVideoFileNamingAlgorithm()) || ffmpeg.IsValidAudioForContainer(audioCodec, container)
+		result := []*SceneStreamEndpoint{}
+		if quals, _, err := client.QualitiesForFile(pf.Basename, pf.Size); err == nil {
 			ordered := pan115.DefaultOrder(quals.Variants)
-			result := make([]*SceneStreamEndpoint, 0, len(ordered)+1)
-			result = append(result, make115Endpoint(ordered[0]))
-			if HasTranscode(scene, config.GetInstance().GetVideoFileNamingAlgorithm()) || ffmpeg.IsValidAudioForContainer(audioCodec, container) {
-				result = append(result, makeStreamEndpoint(directEndpointType, ""))
+			if len(ordered) > 0 {
+				make115Endpoint := func(v pan115.Variant) *SceneStreamEndpoint {
+					u := *directStreamURL
+					u.Path += ".115.m3u8"
+					q := u.Query()
+					q.Set("definition", strconv.Itoa(v.Definition))
+					u.RawQuery = q.Encode()
+					mime := ffmpeg.MimeHLS
+					label := "115 " + pan115.DefinitionLabel(v.Definition)
+					return &SceneStreamEndpoint{URL: u.String(), MimeType: &mime, Label: &label}
+				}
+				result = append(result, make115Endpoint(ordered[0]))
+				if directEligible {
+					result = append(result, makeStreamEndpoint(directEndpointType, ""))
+				}
+				for _, v := range ordered[1:] {
+					result = append(result, make115Endpoint(v))
+				}
 			}
-			for _, v := range ordered[1:] {
-				result = append(result, make115Endpoint(v))
-			}
-			return result, nil
 		}
+		if len(result) == 0 && directEligible {
+			result = append(result, makeStreamEndpoint(directEndpointType, ""))
+		}
+		return result, nil
 	}
 
 	if HasTranscode(scene, config.GetInstance().GetVideoFileNamingAlgorithm()) || ffmpeg.IsValidAudioForContainer(audioCodec, container) {
@@ -248,11 +265,11 @@ func GetSceneStreamPaths(scene *models.Scene, directStreamURL *url.URL, maxStrea
 	endpoints = append(endpoints, hlsStreams...)
 	endpoints = append(endpoints, dashStreams...)
 
-	// 115 cloud-transcoded variants, resolved through the MCP gateway.
+	// 115 cloud-transcoded variants, resolved through the 115 API.
 	// Fail-open: any lookup error simply omits these endpoints.
-	if client := pan115.Default(); client.Enabled() {
+	if client.Enabled() {
 		if quals, _, err := client.QualitiesForFile(pf.Basename, pf.Size); err == nil {
-			for _, v := range quals.Variants {
+			for _, v := range pan115.DefaultOrder(quals.Variants) {
 				u := *directStreamURL
 				u.Path += ".115.m3u8"
 				q := u.Query()

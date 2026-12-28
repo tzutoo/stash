@@ -27,6 +27,7 @@ type fakeProapi struct {
 	videoCalls  int32
 	variantBase string
 	transcoding bool
+	definitions []int
 }
 
 func (g *fakeProapi) handler() http.Handler {
@@ -71,10 +72,15 @@ func (g *fakeProapi) handler() http.Handler {
 			_ = json.NewEncoder(w).Encode(map[string]any{"state": false, "error": "转码中，请稍后再试"})
 			return
 		}
-		dataJSON, _ := json.Marshal(map[string]any{"video_url": []any{
-			map[string]any{"definition": 4, "url": g.variantBase + "/1080.m3u8"},
-			map[string]any{"definition": 5, "url": g.variantBase + "/4k.m3u8"},
-		}})
+		defs := g.definitions
+		if len(defs) == 0 {
+			defs = []int{4, 5}
+		}
+		entries := []any{}
+		for _, d := range defs {
+			entries = append(entries, map[string]any{"definition": d, "url": fmt.Sprintf("%s/%d.m3u8", g.variantBase, d)})
+		}
+		dataJSON, _ := json.Marshal(map[string]any{"video_url": entries})
 		enc, err := fakeEncryptResponse(dataJSON)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -338,8 +344,10 @@ func TestDefaultOrder(t *testing.T) {
 		in   []int
 		want []int
 	}{
-		{"1080p first", []int{5, 4, 3, 100}, []int{4, 5, 3, 100}},
-		{"no 1080p descending", []int{3, 5, 100}, []int{5, 3, 100}},
+		{"1080p first, unsupported dropped", []int{5, 4, 3, 100}, []int{4, 5, 3}},
+		{"no 1080p descending", []int{3, 5, 100}, []int{5, 3}},
+		{"480p and original dropped", []int{1, 4, 100, 3, 5}, []int{4, 5, 3}},
+		{"only unsupported", []int{1, 100}, []int{}},
 		{"only 1080p", []int{4}, []int{4}},
 		{"empty", []int{}, []int{}},
 	}
@@ -357,6 +365,34 @@ func TestDefaultOrder(t *testing.T) {
 				t.Fatalf("%s: got %v, want %v", tc.name, got, tc.want)
 			}
 		}
+	}
+}
+
+func TestSupportedDefinition(t *testing.T) {
+	for _, def := range []int{3, 4, 5} {
+		if !SupportedDefinition(def) {
+			t.Errorf("SupportedDefinition(%d) = false, want true", def)
+		}
+	}
+	for _, def := range []int{-1, 0, 1, 2, 6, 100} {
+		if SupportedDefinition(def) {
+			t.Errorf("SupportedDefinition(%d) = true, want false", def)
+		}
+	}
+}
+
+func TestQualitiesForFileFiltersUnsupportedDefinitions(t *testing.T) {
+	gw := &fakeProapi{variantBase: "https://example.invalid", definitions: []int{1, 3, 4, 5, 100}}
+	gateway := httptest.NewServer(gw.handler())
+	defer gateway.Close()
+
+	c := newTestClient(gateway.URL)
+	quals, _, err := c.QualitiesForFile(testBasename, testSize)
+	if err != nil {
+		t.Fatalf("QualitiesForFile: %v", err)
+	}
+	if len(quals.Variants) != 3 || quals.Variants[0].Definition != 5 || quals.Variants[1].Definition != 4 || quals.Variants[2].Definition != 3 {
+		t.Fatalf("variants = %+v, want definitions [5 4 3] (unsupported dropped)", quals.Variants)
 	}
 }
 
