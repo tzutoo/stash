@@ -152,23 +152,6 @@ export const SettingsAboutPanel: React.FC = () => {
                 }
               )}
             </p>
-            <p>
-              {intl.formatMessage(
-                { id: "config.about.support_us" },
-                {
-                  openCollectiveUrl: (
-                    <ExternalLink href="https://opencollective.com/stashapp">
-                      Open Collective
-                    </ExternalLink>
-                  ),
-                  githubSponsorsUrl: (
-                    <ExternalLink href="https://github.com/sponsors/stashapp">
-                      GitHub Sponsors
-                    </ExternalLink>
-                  ),
-                }
-              )}
-            </p>
           </div>
           <div />
         </div>

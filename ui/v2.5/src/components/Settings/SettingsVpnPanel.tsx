@@ -34,9 +34,7 @@ export const SettingsVpnPanel: React.FC = () => {
             <Button
               key={loc.id}
               active={state?.location === loc.id}
-              variant={
-                state?.location === loc.id ? "primary" : "outline-secondary"
-              }
+              variant={state?.location === loc.id ? "primary" : "secondary"}
               disabled={switching || loading}
               onClick={() => onSwitch(loc.id)}
             >

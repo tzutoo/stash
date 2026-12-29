@@ -122,21 +122,6 @@ const SuccessStep: React.FC<{
         </p>
       </section>
       <section>
-        <h3>
-          <FormattedMessage id="setup.success.support_us" />
-        </h3>
-        <p>
-          <FormattedMessage
-            id="setup.success.open_collective"
-            values={{
-              open_collective_link: (
-                <ExternalLink href="https://opencollective.com/stashapp">
-                  Open Collective
-                </ExternalLink>
-              ),
-            }}
-          />
-        </p>
         <p>
           <FormattedMessage id="setup.success.welcome_contrib" />
         </p>
