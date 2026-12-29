@@ -2659,6 +2659,12 @@ export const useDLNAStatus = () =>
     fetchPolicy: "no-cache",
   });
 
+export const usePan115Session = () =>
+  GQL.usePan115SessionQuery({
+    fetchPolicy: "no-cache",
+    pollInterval: 60000,
+  });
+
 export const useJobQueue = () =>
   GQL.useJobQueueQuery({
     fetchPolicy: "no-cache",

@@ -46,3 +46,8 @@ query LatestVersion {
     url
   }
 }
+
+query Pan115Session {
+  pan115SessionState
+  pan115QREnabled
+}

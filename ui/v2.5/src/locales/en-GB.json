@@ -1320,7 +1320,19 @@
     "username": "Username",
     "password": "Password",
     "invalid_credentials": "Invalid username or password",
-    "internal_error": "Unexpected internal error. See logs for more details"
+    "internal_error": "Unexpected internal error. See logs for more details",
+    "qr_or": "or",
+    "qr_bind": "Bind 115 account",
+    "qr115_expired_status": "115 session expired - playback unavailable until you renew.",
+    "qr115_unknown_status": "115 session could not be verified - scan to renew if playback fails.",
+    "qr115_active_status": "115 session active",
+    "qr115_renew": "Renew 115 login",
+    "qr_waiting": "Waiting for scan…",
+    "qr_scan_hint": "Scan with the 115 app",
+    "qr_scanned": "Scanned - confirm in the 115 app",
+    "qr_denied": "115 login was denied",
+    "qr_expired": "QR code expired - tap again to retry",
+    "qr_error": "115 QR login failed - please retry"
   },
   "marker_count": "Marker Count",
   "markers": "Markers",
@@ -1391,6 +1403,20 @@
     "unknown": "<unknown>",
     "update": "Update",
     "version": "Version"
+  },
+  "pan115": {
+    "session_expired_title": "115 session expired",
+    "session_expired_body": "115 session expired — transcoded playback is unavailable until you renew the login.",
+    "renew": "Renew 115 login",
+    "scan_hint": "Scan with the 115 app",
+    "scanned": "Scanned — confirm in the 115 app",
+    "success_title": "115 login renewed",
+    "success_body": "The /115 direct-playback mount is restored automatically within a few seconds.",
+    "denied": "115 login was denied",
+    "qr_expired": "QR code expired — please retry",
+    "error_retry": "115 QR login failed — please retry",
+    "retry": "Retry",
+    "close": "Close"
   },
   "pagination": {
     "current_total": "{current} of {total}",
