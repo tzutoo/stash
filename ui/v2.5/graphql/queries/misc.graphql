@@ -51,3 +51,27 @@ query Pan115Session {
   pan115SessionState
   pan115QREnabled
 }
+
+query Pan115VpnState {
+  pan115VpnState {
+    location
+    choice
+    gatewayLocation
+    connected
+    exitIp
+    exitLoc
+    error
+  }
+}
+
+mutation Pan115VpnSwitch($location: String!) {
+  pan115VpnSwitch(location: $location) {
+    location
+    choice
+    gatewayLocation
+    connected
+    exitIp
+    exitLoc
+    error
+  }
+}

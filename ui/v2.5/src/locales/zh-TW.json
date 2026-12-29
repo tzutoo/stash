@@ -1254,7 +1254,17 @@
         "qr_expired": "QR 碼已過期 — 請重試",
         "error_retry": "115 QR 登入失敗 — 請重試",
         "retry": "重試",
-        "close": "關閉"
+        "close": "關閉",
+        "vpn_tab": "115 VPN",
+        "vpn_title": "115 VPN（AdGuard）",
+        "vpn_off": "關閉 — 直連",
+        "vpn_cn": "CN — 上海",
+        "vpn_kh": "KH — 金邊",
+        "vpn_effective": "目前出口：",
+        "vpn_gateway_connected": "閘道已連線",
+        "vpn_gateway_disconnected": "閘道未連線",
+        "vpn_exit": "出口",
+        "vpn_switching": "切換中\u2026"
     },
     "pagination": {
         "first": "最前一頁",

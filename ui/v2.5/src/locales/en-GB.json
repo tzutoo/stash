@@ -1416,7 +1416,17 @@
     "qr_expired": "QR code expired — please retry",
     "error_retry": "115 QR login failed — please retry",
     "retry": "Retry",
-    "close": "Close"
+    "close": "Close",
+    "vpn_tab": "115 VPN",
+    "vpn_title": "115 VPN (AdGuard)",
+    "vpn_off": "Off — direct",
+    "vpn_cn": "CN — Shanghai",
+    "vpn_kh": "KH — Phnom Penh",
+    "vpn_effective": "Effective egress:",
+    "vpn_gateway_connected": "Gateway connected",
+    "vpn_gateway_disconnected": "Gateway not connected",
+    "vpn_exit": "exit",
+    "vpn_switching": "Switching\u2026"
   },
   "pagination": {
     "current_total": "{current} of {total}",

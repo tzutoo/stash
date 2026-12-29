@@ -6,6 +6,7 @@ import { FormattedMessage } from "react-intl";
 import { Helmet } from "react-helmet";
 import { useTitleProps } from "src/hooks/title";
 import { SettingsAboutPanel } from "./SettingsAboutPanel";
+import { SettingsVpnPanel } from "./SettingsVpnPanel";
 import { SettingsConfigurationPanel } from "./SettingsSystemPanel";
 import { SettingsInterfacePanel } from "./SettingsInterfacePanel/SettingsInterfacePanel";
 import { SettingsLogsPanel } from "./SettingsLogsPanel";
@@ -32,6 +33,7 @@ const validTabs = [
   "plugins",
   "logs",
   "tools",
+  "vpn",
   "changelog",
   "about",
 ] as const;
@@ -133,6 +135,13 @@ const SettingTabs: React.FC<{ tab: TabKey }> = ({ tab }) => {
               </LinkContainer>
             </Nav.Item>
             <Nav.Item>
+              <LinkContainer to="/settings?tab=vpn">
+                <Nav.Link eventKey="vpn">
+                  <FormattedMessage id="pan115.vpn_tab" />
+                </Nav.Link>
+              </LinkContainer>
+            </Nav.Item>
+            <Nav.Item>
               <LinkContainer to="/settings?tab=about">
                 <Nav.Link eventKey="about">
                   <FormattedMessage id="config.categories.about" />
@@ -191,6 +200,9 @@ const SettingTabs: React.FC<{ tab: TabKey }> = ({ tab }) => {
             </Tab.Pane>
             <Tab.Pane eventKey="logs" unmountOnExit>
               <SettingsLogsPanel />
+            </Tab.Pane>
+            <Tab.Pane eventKey="vpn" unmountOnExit>
+              <SettingsVpnPanel />
             </Tab.Pane>
             <Tab.Pane eventKey="changelog" unmountOnExit>
               <Changelog />

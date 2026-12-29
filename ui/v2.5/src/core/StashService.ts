@@ -2665,6 +2665,14 @@ export const usePan115Session = () =>
     pollInterval: 60000,
   });
 
+export const usePan115VpnState = () =>
+  GQL.usePan115VpnStateQuery({
+    fetchPolicy: "no-cache",
+    pollInterval: 10000,
+  });
+
+export const usePan115VpnSwitch = () => GQL.usePan115VpnSwitchMutation();
+
 export const useJobQueue = () =>
   GQL.useJobQueueQuery({
     fetchPolicy: "no-cache",
