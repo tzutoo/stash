@@ -68,9 +68,19 @@ func qrData(resp map[string]any) (map[string]any, error) {
 	return data, nil
 }
 
-// QRToken requests a new android-app QR login token from the 115 passport.
+// qrBindApp is the device class bound to the session at result-exchange
+// time (mirrors p115qrcode's scan_qrcode default). It must not be
+// "android": an android-bound session shares ssoent F1 with the phone app,
+// so approving the QR logs the phone out, and logging the phone back in
+// kills this session — mutual kick-out. alipaymini (R2) is a class users
+// never hold interactively, so the sessions coexist.
+const qrBindApp = "alipaymini"
+
+// QRToken requests a new web QR login token from the 115 passport. The
+// token endpoint is web-scoped in p115qrcode regardless of bind class;
+// binding happens at result exchange (see QRResultCookies).
 func (c *Client) QRToken(ctx context.Context) (QRToken, error) {
-	resp, err := c.qrGet(ctx, "/api/1.0/android/1.0/token/", nil)
+	resp, err := c.qrGet(ctx, "/api/1.0/web/1.0/token/", nil)
 	if err != nil {
 		return QRToken{}, err
 	}
@@ -113,9 +123,10 @@ func (c *Client) QRStatus(ctx context.Context, tok QRToken) (int, error) {
 }
 
 // QRResultCookies exchanges a signed-in QR uid for the account cookies
-// (UID/CID/SEID/KID map) from the passport result endpoint.
+// (UID/CID/SEID/KID map) from the passport result endpoint, binding the
+// session to qrBindApp's device class.
 func (c *Client) QRResultCookies(ctx context.Context, uid string) (map[string]string, error) {
-	u := strings.TrimSuffix(c.qrBase, "/") + "/app/1.0/android/1.0/login/qrcode/"
+	u := strings.TrimSuffix(c.qrBase, "/") + "/app/1.0/" + qrBindApp + "/1.0/login/qrcode/"
 	form := url.Values{}
 	form.Set("account", uid)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(form.Encode()))

@@ -11,7 +11,7 @@ import (
 func fakePassport(t *testing.T, status int) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/1.0/android/1.0/token/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/1.0/web/1.0/token/", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"state": true,
 			"data": map[string]any{
@@ -30,7 +30,7 @@ func fakePassport(t *testing.T, status int) *httptest.Server {
 			"data":  map[string]any{"status": float64(status)},
 		})
 	})
-	mux.HandleFunc("/app/1.0/android/1.0/login/qrcode/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/app/1.0/"+qrBindApp+"/1.0/login/qrcode/", func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil || r.Form.Get("account") != "999888" {
 			w.WriteHeader(http.StatusForbidden)
 			return
