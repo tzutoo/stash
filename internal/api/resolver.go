@@ -12,6 +12,7 @@ import (
 	"github.com/stashapp/stash/internal/manager"
 	"github.com/stashapp/stash/pkg/logger"
 	"github.com/stashapp/stash/pkg/models"
+	"github.com/stashapp/stash/pkg/pan115"
 	"github.com/stashapp/stash/pkg/plugin/hook"
 	"github.com/stashapp/stash/pkg/scraper"
 )
@@ -298,6 +299,14 @@ func (r *queryResolver) Stats(ctx context.Context) (*StatsResultType, error) {
 	}
 
 	return &ret, nil
+}
+
+func (r *queryResolver) Pan115SessionState(ctx context.Context) (string, error) {
+	return string(pan115.Default().CheckSession()), nil
+}
+
+func (r *queryResolver) Pan115QREnabled(ctx context.Context) (bool, error) {
+	return qr115Enabled(), nil
 }
 
 func (r *queryResolver) Version(ctx context.Context) (*Version, error) {

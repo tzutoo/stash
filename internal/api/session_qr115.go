@@ -35,11 +35,45 @@ func qr115Enabled() bool {
 	return v == "1" || v == "true"
 }
 
-// qr115ShowOnLogin reports whether the login page should offer QR binding:
-// enabled and not yet enrolled to a 115 account. Once enrolled, browsers use
-// the normal password login (QR is a one-time, per-instance enrollment).
-func qr115ShowOnLogin() bool {
-	return qr115Enabled() && !pan115.Default().Enrolled()
+// qr115ModeForState maps a 115 session health state to the login-page QR
+// section mode: enroll (no account bound), active (healthy; renewal
+// offered quietly), expired/unknown (renewal offered prominently).
+func qr115ModeForState(state pan115.SessionState) string {
+	switch state {
+	case pan115.SessionNone:
+		return "enroll"
+	case pan115.SessionOK:
+		return "active"
+	case pan115.SessionExpired:
+		return "expired"
+	default:
+		return "unknown"
+	}
+}
+
+// qr115LoginMode reports how the login page should render the 115 QR
+// section, or "" when QR login is disabled (section hidden). Unlike the
+// previous enrolled-only gate, an expired-but-enrolled session still gets
+// the QR section so it can be renewed from the browser.
+func qr115LoginMode() string {
+	if !qr115Enabled() {
+		return ""
+	}
+	return qr115ModeForState(pan115.Default().CheckSession())
+}
+
+const env115RenewFlag = "STASH_115_RENEW_FLAG"
+
+// touch115RenewFlag signals the container entrypoint supervisor that the
+// 115 cookies changed, so it can rebuild the rclone config and remount
+// /115 with the new credentials. Best-effort: outside the container
+// (native dev runs) the flag file is harmless.
+func touch115RenewFlag() {
+	p := strings.TrimSpace(os.Getenv(env115RenewFlag))
+	if p == "" {
+		p = "/tmp/115-renewed"
+	}
+	_ = os.WriteFile(p, []byte("renewed\n"), 0o644)
 }
 
 // qr115TrustMachineOK reports whether passwordless trust-machine mode is on:
@@ -223,6 +257,7 @@ func handle115QRSignedIn(w http.ResponseWriter, r *http.Request, sess qr115Sessi
 		}
 	}
 	pan115.Default().SetCookies(cookieStr)
+	touch115RenewFlag()
 	logger.Infof("[115qr] 115 account bound to this Stash instance")
 	username := config.GetInstance().GetUsername()
 	if username == "" {

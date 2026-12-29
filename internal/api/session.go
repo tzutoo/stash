@@ -32,9 +32,9 @@ func getLoginPage() []byte {
 }
 
 type loginTemplateData struct {
-	URL   string
-	Error string
-	QR115 bool
+	URL       string
+	Error     string
+	QR115Mode string
 }
 
 func serveLoginPage(w http.ResponseWriter, r *http.Request, returnURL string, loginError string) {
@@ -49,7 +49,7 @@ func serveLoginPage(w http.ResponseWriter, r *http.Request, returnURL string, lo
 	}
 
 	buffer := bytes.Buffer{}
-	err = templ.Execute(&buffer, loginTemplateData{URL: returnURL, Error: loginError, QR115: qr115ShowOnLogin()})
+	err = templ.Execute(&buffer, loginTemplateData{URL: returnURL, Error: loginError, QR115Mode: qr115LoginMode()})
 	if err != nil {
 		http.Error(w, fmt.Sprintf("error: %s", err), http.StatusInternalServerError)
 		return

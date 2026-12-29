@@ -1,6 +1,10 @@
 package api
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stashapp/stash/pkg/pan115"
+)
 
 func TestQRUIDMatches(t *testing.T) {
 	cases := []struct {
@@ -37,5 +41,30 @@ func TestQR115EnabledParsing(t *testing.T) {
 		if got := qr115Enabled(); got != tc.want {
 			t.Errorf("qr115Enabled(%q) = %v, want %v", tc.val, got, tc.want)
 		}
+	}
+}
+
+func TestQR115ModeForState(t *testing.T) {
+	cases := []struct {
+		state pan115.SessionState
+		want  string
+	}{
+		{pan115.SessionNone, "enroll"},
+		{pan115.SessionOK, "active"},
+		{pan115.SessionExpired, "expired"},
+		{pan115.SessionUnknown, "unknown"},
+		{pan115.SessionState("bogus"), "unknown"},
+	}
+	for _, tc := range cases {
+		if got := qr115ModeForState(tc.state); got != tc.want {
+			t.Errorf("qr115ModeForState(%q) = %q, want %q", tc.state, got, tc.want)
+		}
+	}
+}
+
+func TestQR115LoginModeDisabled(t *testing.T) {
+	t.Setenv(env115QREnabled, "0")
+	if got := qr115LoginMode(); got != "" {
+		t.Errorf("qr115LoginMode with QR disabled = %q, want empty", got)
 	}
 }

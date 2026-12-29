@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const testBasename = "demo-010123-01 test video_2023-01-01.mp4"
@@ -28,16 +29,32 @@ type fakeProapi struct {
 	variantBase string
 	transcoding bool
 	definitions []int
+
+	searchExpired atomic.Bool // search answers errno 990001 login-timeout
+	statusState   atomic.Bool // /status-probe state (default false; tests set it)
 }
 
 func (g *fakeProapi) handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/status-probe", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"state": g.statusState.Load()})
+	})
 	mux.HandleFunc("/android/2.0/ufile/search", func(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(r.Header.Get("Cookie"), "UID=12345_testuid") || r.Header.Get("User-Agent") != VideoUA {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		atomic.AddInt32(&g.searchCalls, 1)
+		if g.searchExpired.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state": false,
+				"errno": 990001,
+				"error": "登录超时，请重新登录。",
+			})
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"state": true,
@@ -393,6 +410,66 @@ func TestQualitiesForFileFiltersUnsupportedDefinitions(t *testing.T) {
 	}
 	if len(quals.Variants) != 3 || quals.Variants[0].Definition != 5 || quals.Variants[1].Definition != 4 || quals.Variants[2].Definition != 3 {
 		t.Fatalf("variants = %+v, want definitions [5 4 3] (unsupported dropped)", quals.Variants)
+	}
+}
+
+func TestSessionStatePassiveExpiry(t *testing.T) {
+	gw := &fakeProapi{variantBase: "https://example.invalid"}
+	gateway := httptest.NewServer(gw.handler())
+	defer gateway.Close()
+
+	c := newTestClient(gateway.URL)
+	if got := c.SessionState(); got != SessionUnknown {
+		t.Fatalf("initial SessionState = %q, want unknown", got)
+	}
+
+	gw.searchExpired.Store(true)
+	if _, _, err := c.QualitiesForFile(testBasename, testSize); err == nil {
+		t.Fatalf("QualitiesForFile with expired search: err = nil, want error")
+	}
+	if got := c.SessionState(); got != SessionExpired {
+		t.Fatalf("SessionState after 990001 = %q, want expired", got)
+	}
+
+	// A subsequent successful search clears the passive expiry flag.
+	gw.searchExpired.Store(false)
+	if _, _, err := c.QualitiesForFile(testBasename, testSize); err != nil {
+		t.Fatalf("QualitiesForFile after recovery: %v", err)
+	}
+	if got := c.SessionState(); got == SessionExpired {
+		t.Fatalf("SessionState after successful search = expired, want cleared (unknown until probed)")
+	}
+}
+
+func TestCheckSessionProbe(t *testing.T) {
+	gw := &fakeProapi{variantBase: "https://example.invalid"}
+	gateway := httptest.NewServer(gw.handler())
+	defer gateway.Close()
+
+	if got := New("").CheckSession(); got != SessionNone {
+		t.Fatalf("CheckSession with no cookies = %q, want none", got)
+	}
+
+	c := newTestClient(gateway.URL)
+	c.statusURL = gateway.URL + "/status-probe"
+
+	gw.statusState.Store(false)
+	if got := c.CheckSession(); got != SessionExpired {
+		t.Fatalf("CheckSession state=false = %q, want expired", got)
+	}
+	// Cached within the TTL: flipping the server state is not re-probed yet.
+	gw.statusState.Store(true)
+	if got := c.CheckSession(); got != SessionExpired {
+		t.Fatalf("CheckSession cached = %q, want expired (cached)", got)
+	}
+	c.mu.Lock()
+	c.probeAt = time.Now().Add(-2 * sessionProbeTTL)
+	c.mu.Unlock()
+	if got := c.CheckSession(); got != SessionOK {
+		t.Fatalf("CheckSession after TTL = %q, want ok", got)
+	}
+	if got := c.SessionState(); got != SessionOK {
+		t.Fatalf("SessionState after ok probe = %q, want ok", got)
 	}
 }
 

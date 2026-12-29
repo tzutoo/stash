@@ -149,6 +149,26 @@ button, input {
     padding-top: 0.5rem;
 }
 
+.qr115-status {
+    text-align: center;
+    font-size: 85%;
+}
+
+.qr115-expired {
+    color: #856404;
+    background: #fff3cd;
+    border: 1px solid #ffeaa7;
+    border-radius: 4px;
+    padding: 8px;
+    margin-bottom: 1rem;
+    font-weight: 500;
+}
+
+.qr115-active {
+    color: #5c7080;
+    margin-bottom: 0.75rem;
+}
+
 @media (max-width: 576px) {
     .card {
         width: 100%;

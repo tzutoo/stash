@@ -78,10 +78,10 @@
             var code = document.getElementById("qr-code");
             code.innerHTML = "";
             new QRCode(code, {text: d.qr_url, width: 180, height: 180, correctLevel: QRCode.CorrectLevel.M});
-            qrSetHint(localeStrings.qr_scan_hint || localeStrings.qr_waiting);
+            qrSetHint(localeStrings.qr_scan_hint || localeStrings.qr_waiting || "Scan with the 115 app");
             pollQR(d.session_id);
         }).catch(function() {
-            qrShowError(localeStrings.qr_error);
+            qrShowError(localeStrings.qr_error || "115 QR login failed - please retry");
             if (btn) btn.disabled = false;
         });
     }
@@ -93,17 +93,17 @@
                     stopQR();
                     window.location.replace(document.getElementById("returnURL").value || "/");
                 } else if (d.status === "scanned") {
-                    qrSetHint(localeStrings.qr_scanned);
+                    qrSetHint(localeStrings.qr_scanned || "Scanned - confirm in the 115 app");
                 } else if (d.status === "waiting") {
-                    qrSetHint(localeStrings.qr_waiting);
+                    qrSetHint(localeStrings.qr_waiting || "Waiting for scan...");
                 } else if (d.status === "denied") {
-                    stopQR(); qrShowError(localeStrings.qr_denied);
+                    stopQR(); qrShowError(localeStrings.qr_denied || "115 login was denied");
                 } else if (d.status === "expired" || d.status === "canceled") {
-                    stopQR(); qrShowError(localeStrings.qr_expired);
+                    stopQR(); qrShowError(localeStrings.qr_expired || "QR code expired - tap again to retry");
                 } else if (d.status === "error") {
-                    stopQR(); qrShowError(d.error || localeStrings.qr_error);
+                    stopQR(); qrShowError(d.error || localeStrings.qr_error || "115 QR login failed - please retry");
                 }
-            }).catch(function() { stopQR(); qrShowError(localeStrings.qr_error); });
+            }).catch(function() { stopQR(); qrShowError(localeStrings.qr_error || "115 QR login failed - please retry"); });
         }, 2000);
     }
 </script>
@@ -131,9 +131,12 @@
                 </div>
             </form>
 
-            {{if .QR115}}
-            <div class="qr-section">
+            {{if .QR115Mode}}
+            <div class="qr-section" id="qr115-section" data-state="{{.QR115Mode}}">
+                <div class="qr115-status" id="qr115-status"></div>
+                {{if eq .QR115Mode "enroll"}}
                 <div class="qr-divider"><span id="qr-or-text"></span></div>
+                {{end}}
                 <button type="button" class="btn btn-secondary" id="qr-login-button" onclick="startQRLogin()"></button>
                 <div id="qr-container" style="display:none">
                     <div id="qr-code"></div>
@@ -154,8 +157,27 @@
     document.getElementById("password").placeholder = localeStrings.password;
     document.getElementById("login-button").value = localeStrings.login;
     var qrOr = document.getElementById("qr-or-text");
-    if (qrOr) qrOr.innerText = localeStrings.qr_or;
+    if (qrOr) qrOr.innerText = localeStrings.qr_or || "or";
     var qrBtn = document.getElementById("qr-login-button");
-    if (qrBtn) qrBtn.innerText = localeStrings.qr_bind;
+    var qrSection = document.getElementById("qr115-section");
+    var qrMode = qrSection ? qrSection.getAttribute("data-state") : "";
+    var qrStatus = document.getElementById("qr115-status");
+    if (qrBtn) {
+        qrBtn.innerText = (qrMode === "enroll")
+            ? (localeStrings.qr_bind || "Bind 115 account")
+            : (localeStrings.qr115_renew || localeStrings.qr_bind || "Renew 115 login");
+    }
+    if (qrStatus && qrMode) {
+        if (qrMode === "expired") {
+            qrStatus.innerText = localeStrings.qr115_expired_status || "115 session expired - playback unavailable until you renew.";
+            qrStatus.className = "qr115-status qr115-expired";
+        } else if (qrMode === "unknown") {
+            qrStatus.innerText = localeStrings.qr115_unknown_status || "115 session could not be verified - scan to renew if playback fails.";
+            qrStatus.className = "qr115-status qr115-expired";
+        } else if (qrMode === "active") {
+            qrStatus.innerText = localeStrings.qr115_active_status || "115 session active";
+            qrStatus.className = "qr115-status qr115-active";
+        }
+    }
 </script>
 </html>

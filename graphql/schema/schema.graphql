@@ -282,6 +282,12 @@ type Query {
 
   # LatestVersion
   latestversion: LatestVersion!
+
+  # 115 cloud session health (pan115 fork): none|ok|expired|unknown
+  pan115SessionState: String!
+
+  # Whether QR renewal of the 115 session is enabled (STASH_115_QR_LOGIN)
+  pan115QREnabled: Boolean!
 }
 
 type Mutation {
