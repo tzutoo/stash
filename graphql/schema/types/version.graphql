@@ -10,3 +10,15 @@ type LatestVersion {
   release_date: String!
   url: String!
 }
+
+# AdGuard VPN gateway state for container 115 egress (pan115 fork).
+# location is the effective egress: off|KH|CN (unknown if agent down).
+type Pan115VpnState {
+  location: String!
+  choice: String!
+  gatewayLocation: String
+  connected: Boolean!
+  exitIp: String
+  exitLoc: String
+  error: String
+}

@@ -309,6 +309,10 @@ func (r *queryResolver) Pan115QREnabled(ctx context.Context) (bool, error) {
 	return qr115Enabled(), nil
 }
 
+func (r *queryResolver) Pan115VpnState(ctx context.Context) (*Pan115VpnState, error) {
+	return vpnStateModel(pan115.FetchVpnState(ctx)), nil
+}
+
 func (r *queryResolver) Version(ctx context.Context) (*Version, error) {
 	version, hash, buildtime := build.Version()
 

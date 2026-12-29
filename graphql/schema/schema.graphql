@@ -288,10 +288,16 @@ type Query {
 
   # Whether QR renewal of the 115 session is enabled (STASH_115_QR_LOGIN)
   pan115QREnabled: Boolean!
+
+  # AdGuard VPN gateway state (pan115 fork): effective egress location
+  pan115VpnState: Pan115VpnState!
 }
 
 type Mutation {
   setup(input: SetupInput!): Boolean!
+
+  # Switch AdGuard VPN egress location: off|KH|CN (pan115 fork)
+  pan115VpnSwitch(location: String!): Pan115VpnState!
 
   "Migrates the schema to the required version. Returns the job ID"
   migrate(input: MigrateInput!): ID!
