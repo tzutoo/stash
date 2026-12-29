@@ -49,13 +49,10 @@ const (
 
 	defaultAPIBase = "https://proapi.115.com"
 	defaultQRBase  = "https://qrcodeapi.115.com"
-	// defaultStatusURL mirrors p115client login_status: GET returns
-	// {"state": true} only for a live session. (open/user/info still
-	// answers state:true for expired sessions, so it cannot be used.)
-	defaultStatusURL = "https://my.115.com/?ct=guide&ac=status"
 
-	// sessionProbeTTL bounds how often CheckSession probes the status
-	// endpoint; results between probes come from the passive expiry flag.
+	// sessionProbeTTL bounds how often CheckSession probes session health
+	// (via a cheap search call); results between probes come from the
+	// passive expiry flag.
 	sessionProbeTTL = time.Minute
 	// errnoLoginTimeout is 115's "session expired, log in again" code.
 	errnoLoginTimeout = 990001
@@ -151,9 +148,8 @@ type Client struct {
 	cookies string
 	userID  string
 
-	apiBase   string
-	qrBase    string
-	statusURL string
+	apiBase string
+	qrBase  string
 
 	apiHTTP     *http.Client
 	segmentHTTP *http.Client
@@ -181,7 +177,6 @@ func New(cookies string) *Client {
 		userID:      userIDFromCookies(cookies),
 		apiBase:     defaultAPIBase,
 		qrBase:      defaultQRBase,
-		statusURL:   defaultStatusURL,
 		apiHTTP:     &http.Client{Timeout: 15 * time.Second},
 		segmentHTTP: &http.Client{},
 		picks:       make(map[fileKey]pickEntry),
@@ -460,15 +455,15 @@ func (c *Client) SessionState() SessionState {
 	if c.probeKnown && c.probeOK && time.Since(c.probeAt) < 5*time.Minute {
 		return SessionOK
 	}
-	if c.probeKnown && !c.probeOK {
-		return SessionExpired
-	}
 	return SessionUnknown
 }
 
-// CheckSession returns session health, probing the my.115.com status
-// endpoint when the cached probe is stale (older than sessionProbeTTL)
-// and the circuit breaker is closed. The probe rides the normal API
+// CheckSession returns session health, probing with a cheap search call
+// when the cached probe is stale (older than sessionProbeTTL) and the
+// circuit breaker is closed. The search endpoint is the probe because it
+// answers state:false/errno 990001 for expired sessions (the my.115.com
+// status endpoint now returns an HTML page, and open/user/info answers
+// state:true even for expired sessions). The probe rides the normal API
 // throttle/breaker via apiCall.
 func (c *Client) CheckSession() SessionState {
 	if !c.Enabled() {
@@ -478,7 +473,7 @@ func (c *Client) CheckSession() SessionState {
 	if c.probeKnown && time.Since(c.probeAt) < sessionProbeTTL {
 		state := SessionUnknown
 		switch {
-		case c.sessionExpired || !c.probeOK:
+		case c.sessionExpired:
 			state = SessionExpired
 		case c.probeOK:
 			state = SessionOK
@@ -491,7 +486,14 @@ func (c *Client) CheckSession() SessionState {
 	if breakerOpen {
 		return c.SessionState()
 	}
-	resp, err := c.apiCall(http.MethodGet, c.statusURL, nil)
+	params := url.Values{}
+	params.Set("aid", "1")
+	params.Set("cid", "0")
+	params.Set("limit", "1")
+	params.Set("offset", "0")
+	params.Set("show_dir", "1")
+	params.Set("search_value", "pan115-health-check")
+	resp, err := c.apiCall(http.MethodGet, "/android/2.0/ufile/search", params)
 	c.mu.Lock()
 	c.probeAt = time.Now()
 	if err != nil {
@@ -499,15 +501,21 @@ func (c *Client) CheckSession() SessionState {
 		c.mu.Unlock()
 		return SessionUnknown
 	}
+	c.mu.Unlock()
+	c.noteSessionState(resp)
 	state, _ := resp["state"].(bool)
+	c.mu.Lock()
 	c.probeKnown = true
 	c.probeOK = state
-	c.sessionExpired = !state
+	expired := c.sessionExpired
 	c.mu.Unlock()
 	if state {
 		return SessionOK
 	}
-	return SessionExpired
+	if expired {
+		return SessionExpired
+	}
+	return SessionUnknown
 }
 
 func apiStateError(resp map[string]any) (msg string, failed bool) {

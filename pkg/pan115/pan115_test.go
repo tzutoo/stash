@@ -31,15 +31,10 @@ type fakeProapi struct {
 	definitions []int
 
 	searchExpired atomic.Bool // search answers errno 990001 login-timeout
-	statusState   atomic.Bool // /status-probe state (default false; tests set it)
 }
 
 func (g *fakeProapi) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/status-probe", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"state": g.statusState.Load()})
-	})
 	mux.HandleFunc("/android/2.0/ufile/search", func(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(r.Header.Get("Cookie"), "UID=12345_testuid") || r.Header.Get("User-Agent") != VideoUA {
 			w.WriteHeader(http.StatusForbidden)
@@ -451,25 +446,24 @@ func TestCheckSessionProbe(t *testing.T) {
 	}
 
 	c := newTestClient(gateway.URL)
-	c.statusURL = gateway.URL + "/status-probe"
 
-	gw.statusState.Store(false)
-	if got := c.CheckSession(); got != SessionExpired {
-		t.Fatalf("CheckSession state=false = %q, want expired", got)
+	// Healthy search endpoint -> probe reports ok.
+	if got := c.CheckSession(); got != SessionOK {
+		t.Fatalf("CheckSession healthy = %q, want ok", got)
 	}
 	// Cached within the TTL: flipping the server state is not re-probed yet.
-	gw.statusState.Store(true)
-	if got := c.CheckSession(); got != SessionExpired {
-		t.Fatalf("CheckSession cached = %q, want expired (cached)", got)
+	gw.searchExpired.Store(true)
+	if got := c.CheckSession(); got != SessionOK {
+		t.Fatalf("CheckSession cached = %q, want ok (cached)", got)
 	}
 	c.mu.Lock()
 	c.probeAt = time.Now().Add(-2 * sessionProbeTTL)
 	c.mu.Unlock()
-	if got := c.CheckSession(); got != SessionOK {
-		t.Fatalf("CheckSession after TTL = %q, want ok", got)
+	if got := c.CheckSession(); got != SessionExpired {
+		t.Fatalf("CheckSession after TTL expired = %q, want expired", got)
 	}
-	if got := c.SessionState(); got != SessionOK {
-		t.Fatalf("SessionState after ok probe = %q, want ok", got)
+	if got := c.SessionState(); got != SessionExpired {
+		t.Fatalf("SessionState after expired probe = %q, want expired", got)
 	}
 }
 
