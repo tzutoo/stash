@@ -31,6 +31,7 @@ export const Pan115SessionBanner: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pollTimer = useRef<number | null>(null);
   const sessionId = useRef<string | null>(null);
+  const terminalRef = useRef(false);
 
   const state = data?.pan115SessionState;
   const qrEnabled = data?.pan115QREnabled ?? false;
@@ -57,13 +58,15 @@ export const Pan115SessionBanner: React.FC = () => {
   }, [qrUrl]);
 
   const pollOnce = useCallback(async () => {
-    if (!sessionId.current) return;
+    if (!sessionId.current || terminalRef.current) return;
     try {
       const res = await fetch(
         `/login/qr/status?session_id=${encodeURIComponent(sessionId.current)}`
       );
       const d = await res.json();
+      if (terminalRef.current) return;
       if (d.status === "signed_in") {
+        terminalRef.current = true;
         stopPolling();
         setFlow("success");
         refetch();
@@ -72,16 +75,21 @@ export const Pan115SessionBanner: React.FC = () => {
       } else if (d.status === "waiting") {
         setFlow("waiting");
       } else if (d.status === "denied") {
+        terminalRef.current = true;
         stopPolling();
         setFlow("denied");
       } else if (d.status === "expired" || d.status === "canceled") {
+        terminalRef.current = true;
         stopPolling();
         setFlow("expired");
       } else if (d.status === "error") {
+        terminalRef.current = true;
         stopPolling();
         setFlow("error");
       }
     } catch {
+      if (terminalRef.current) return;
+      terminalRef.current = true;
       stopPolling();
       setFlow("error");
     }
@@ -89,6 +97,7 @@ export const Pan115SessionBanner: React.FC = () => {
 
   const startFlow = useCallback(async () => {
     stopPolling();
+    terminalRef.current = false;
     setFlow("starting");
     setQrUrl(null);
     try {
