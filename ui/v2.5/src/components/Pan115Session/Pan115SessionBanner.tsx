@@ -157,12 +157,14 @@ export const Pan115SessionBanner: React.FC = () => {
           onClose={() => setDismissed(true)}
           className="mb-0 rounded-0 border-0 border-bottom"
         >
-          <span className="me-2">
-            {intl.formatMessage({ id: "pan115.session_expired_body" })}
-          </span>
-          <Button size="sm" variant="warning" onClick={handleRenew}>
-            {intl.formatMessage({ id: "pan115.renew" })}
-          </Button>
+          <div className="d-flex align-items-center gap-2 flex-wrap">
+            <span>
+              {intl.formatMessage({ id: "pan115.session_expired_body" })}
+            </span>
+            <Button size="sm" variant="warning" onClick={handleRenew}>
+              {intl.formatMessage({ id: "pan115.renew" })}
+            </Button>
+          </div>
         </Alert>
       )}
       <ModalComponent
