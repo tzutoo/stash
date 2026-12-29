@@ -169,7 +169,7 @@ export const Pan115SessionBanner: React.FC = () => {
         show={showModal}
         onHide={handleClose}
         header={intl.formatMessage({ id: "pan115.session_expired_title" })}
-        cancel={{
+        accept={{
           text: intl.formatMessage({ id: "pan115.close" }),
           onClick: handleClose,
         }}
